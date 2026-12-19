@@ -1,0 +1,177 @@
+<resources>
+    <string name="app_name">SmartSplit</string>
+    <string name="app_tagline">Split fairly. Settle effortlessly.</string>
+
+    <!-- Bottom Navigation -->
+    <string name="nav_groups">Groups</string>
+    <string name="nav_friends">Friends</string>
+    <string name="nav_activity">Activity</string>
+    <string name="nav_account">Account</string>
+
+    <!-- Common Actions -->
+    <string name="action_add">Add</string>
+    <string name="action_save">Save</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_undo">Undo</string>
+    <string name="action_share">Share</string>
+    <string name="action_back">Back</string>
+    <string name="action_close">Close</string>
+    <string name="action_clear">Clear</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_import_contact">From Contacts</string>
+    <string name="action_pay_upi">Pay via UPI</string>
+    <string name="action_record_cash">Record Cash</string>
+    <string name="action_record_upi">Record UPI</string>
+    <string name="action_settle_up">Settle Up</string>
+
+    <!-- Balance & Summary -->
+    <string name="net_balance_label">Your net balance</string>
+    <string name="others_owe_you">You are owed</string>
+    <string name="you_owe_others">You owe</string>
+    <string name="all_settled_up">All settled up</string>
+    <string name="total_spent">Total spent</string>
+    <string name="your_share">Your share</string>
+    <string name="you_paid">You paid</string>
+    <string name="members_count">%1$d members</string>
+    <string name="paid_by_format">Paid by %1$s</string>
+    <string name="paid_by_multiple">%1$d payers</string>
+    <string name="sync_offline_ready">Offline-first</string>
+    <string name="sync_pending_count">%1$d pending</string>
+    <string name="sync_synced">Synced</string>
+    <string name="budget_progress">%1$s of %2$s budget</string>
+    <string name="budget_exceeded">Over budget by %1$s</string>
+
+    <!-- Groups / Trips -->
+    <string name="create_group_title">New Trip / Group</string>
+    <string name="new_trip_cta">New Trip</string>
+    <string name="group_name_label">Group / Trip name</string>
+    <string name="group_name_hint">e.g. Goa Trip, Flatmates</string>
+    <string name="group_currency_label">Base currency</string>
+    <string name="group_budget_label">Optional budget</string>
+    <string name="group_members_label">Add members</string>
+    <string name="group_add_member">Add member</string>
+    <string name="group_invite_code">Invite code: %1$s</string>
+    <string name="group_invite_share_text">Join my SmartSplit group \"%1$s\" using invite code %2$s or link: smartsplit://join/%2$s</string>
+    <string name="group_no_friends_hint">Add friends in the Friends tab or add a member name right here.</string>
+    <string name="group_quick_member_hint">Quick member name</string>
+    <string name="group_created_msg">Created \"%1$s\"</string>
+    <string name="group_delete_confirm_title">Delete group?</string>
+    <string name="group_delete_confirm_body">This hides \"%1$s\" from your active groups.</string>
+    <string name="empty_groups_title">No trips or groups yet</string>
+    <string name="empty_groups_body">Create your first trip or household group to start splitting bills accurately.</string>
+    <string name="empty_groups_cta">Create Trip / Group</string>
+
+    <!-- Group Detail Tabs -->
+    <string name="group_tab_expenses">Expenses</string>
+    <string name="group_tab_balances">Balances</string>
+    <string name="group_tab_members">Members</string>
+    <string name="search_expenses_hint">Search expenses…</string>
+    <string name="filter_all">All</string>
+    <string name="simplify_debts_label">Simplify debts</string>
+    <string name="simplify_debts_subtitle">Minimize transfers using greedy net-balance matching</string>
+    <string name="suggested_transfers_title">Who owes whom</string>
+    <string name="direct_balances_title">Member net balances</string>
+    <string name="transfer_count">%1$d transfer(s)</string>
+    <string name="settle_up_cta">Settle</string>
+    <string name="empty_expenses_title">No expenses yet</string>
+    <string name="empty_expenses_body">Tap Add Expense to record your first bill in this group.</string>
+    <string name="empty_balances_title">Everyone is settled up</string>
+    <string name="empty_balances_body">No pending transfers left in this group.</string>
+    <string name="role_admin">Admin</string>
+    <string name="role_member">Member</string>
+    <string name="member_removed_badge">Removed</string>
+    <string name="expense_deleted_undo">Deleted \"%1$s\"</string>
+
+    <!-- Add Expense -->
+    <string name="add_expense_title">Add Expense</string>
+    <string name="expense_title_label">Title</string>
+    <string name="expense_title_hint">e.g. Dinner, Taxi, Hotel</string>
+    <string name="expense_amount_label">Total amount</string>
+    <string name="expense_category_label">Category</string>
+    <string name="expense_currency_label">Currency</string>
+    <string name="expense_notes_label">Notes (optional)</string>
+    <string name="expense_payer_label">Paid by</string>
+    <string name="multiple_payers_label">Multiple payers</string>
+    <string name="participants_label">Split among</string>
+    <string name="split_type_label">Split method</string>
+    <string name="save_expense_cta">Save Expense</string>
+    <string name="remaining_amount_label">Remaining: %1$s</string>
+    <string name="remaining_percent_label">Remaining: %1$s%%</string>
+    <string name="exact_match_ok">Exact amounts match total</string>
+    <string name="percent_match_ok">Percentages total 100%%</string>
+    <string name="conservation_ok">Verified total: %1$s</string>
+    <string name="shares_total_label">Total shares: %1$s</string>
+    <string name="share_input_label">Shares</string>
+    <string name="percent_input_label">%</string>
+    <string name="exact_input_label">Amount</string>
+    <string name="item_add_cta">Add Line Item</string>
+    <string name="item_name_hint">Item name (e.g. Pizza)</string>
+    <string name="item_amount_hint">Amount</string>
+    <string name="tax_label">Tax</string>
+    <string name="tip_label">Tip</string>
+    <string name="service_charge_label">Service</string>
+    <string name="items_assigned_to">Split item between:</string>
+    <string name="split_even_hint">Divided equally among selected members with deterministic paise rounding.</string>
+    <string name="split_auto_balance">Auto-fill rest</string>
+    <string name="no_participants_error">Select at least one participant.</string>
+    <string name="expense_saved_msg">Expense saved</string>
+    <string name="payer_remaining_label">Payer remaining: %1$s</string>
+
+    <!-- 5 Useful Split Types -->
+    <string name="split_equal">Equal</string>
+    <string name="split_exact">Exact</string>
+    <string name="split_percentage">Percentage</string>
+    <string name="split_shares">Shares</string>
+    <string name="split_itemized">Itemized</string>
+
+    <!-- Settle Up -->
+    <string name="settle_up_title">Settle Up</string>
+    <string name="settle_amount_label">Settlement amount</string>
+    <string name="settle_note_label">Reference note (optional)</string>
+    <string name="no_upi_app_found">No UPI app found on this device. Recorded or try Cash.</string>
+    <string name="settlement_recorded">Settlement recorded</string>
+
+    <!-- Friends -->
+    <string name="friends_title">Friends</string>
+    <string name="add_friend_title">Add Friend</string>
+    <string name="add_friend_cta">Add Friend</string>
+    <string name="friend_name_label">Name</string>
+    <string name="friend_phone_label">Phone (optional)</string>
+    <string name="friend_email_label">Email (optional)</string>
+    <string name="friend_upi_label">UPI ID (optional)</string>
+    <string name="friend_added_msg">Added %1$s</string>
+    <string name="contact_permission_needed">Contacts permission is needed to pick a friend.</string>
+    <string name="empty_friends_title">No friends yet</string>
+    <string name="empty_friends_body">Add friends manually or import from your phone contacts to split bills together.</string>
+
+    <!-- Activity -->
+    <string name="activity_title">Activity</string>
+    <string name="empty_activity_title">No activity yet</string>
+    <string name="empty_activity_body">Every expense, edit, delete, and settlement will appear here with an audit trail.</string>
+
+    <!-- Account -->
+    <string name="account_title">Account</string>
+    <string name="profile_section_title">Your Profile</string>
+    <string name="profile_name_label">Display name</string>
+    <string name="profile_default_name">You</string>
+    <string name="profile_saved_msg">Profile updated</string>
+    <string name="default_currency_label">Default currency</string>
+    <string name="appearance_section_title">Appearance</string>
+    <string name="dark_mode_label">Dark mode</string>
+    <string name="dynamic_color_label">Dynamic color (Android 12+)</string>
+    <string name="sync_section_title">Cloud Sync (Firebase)</string>
+    <string name="sync_section_body">Local offline-first storage is active. Add google-services.json to enable Google Sign-In, Phone OTP, and real-time Firestore sync. Security rules are ready in firestore.rules.</string>
+    <string name="clear_data_label">Clear all local data</string>
+    <string name="clear_data_confirm_title">Clear all local data?</string>
+    <string name="clear_data_confirm_body">This permanently removes all local groups, friends, expenses, and settlements on this device.</string>
+    <string name="data_cleared_msg">All local data cleared</string>
+
+    <!-- Accessibility -->
+    <string name="cd_toggle_theme">Toggle dark mode</string>
+    <string name="cd_sync_status">Sync status</string>
+    <string name="cd_member_avatar">Avatar for %1$s</string>
+    <string name="cd_remove_item">Remove item</string>
+    <string name="cd_delete_friend">Delete friend</string>
+    <string name="loading_message">Loading…</string>
+</resources>

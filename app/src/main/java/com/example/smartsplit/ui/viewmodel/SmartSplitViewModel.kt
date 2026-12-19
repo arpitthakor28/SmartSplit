@@ -1,0 +1,524 @@
+package com.example.smartsplit.ui.viewmodel
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.smartsplit.domain.model.ActivityAction
+import com.example.smartsplit.domain.model.ActivityLog
+import com.example.smartsplit.domain.model.AppResult
+import com.example.smartsplit.domain.model.BalanceEntry
+import com.example.smartsplit.domain.model.DebtTransfer
+import com.example.smartsplit.domain.model.Expense
+import com.example.smartsplit.domain.model.Friend
+import com.example.smartsplit.domain.model.Group
+import com.example.smartsplit.domain.model.GroupMember
+import com.example.smartsplit.domain.model.GroupSummary
+import com.example.smartsplit.domain.model.MemberRole
+import com.example.smartsplit.domain.model.MoneyFormatter
+import com.example.smartsplit.domain.model.PaymentMethod
+import com.example.smartsplit.domain.model.SyncStatus
+import com.example.smartsplit.domain.model.User
+import com.example.smartsplit.domain.repository.SmartSplitRepository
+import com.example.smartsplit.domain.usecase.AddExpenseUseCase
+import com.example.smartsplit.domain.usecase.CalculateSplitUseCase
+import com.example.smartsplit.domain.usecase.ComputeBalancesUseCase
+import com.example.smartsplit.domain.usecase.SettleUpUseCase
+import com.example.smartsplit.domain.usecase.SimplifyDebtsUseCase
+import dagger.hilt.android.lifecycle.HiltViewModel
+import java.util.UUID
+import javax.inject.Inject
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+const val LOCAL_SELF_ID = "local_me"
+
+data class GroupCardUi(
+    val group: Group,
+    val memberCount: Int,
+    val yourNetMinor: Long,
+    val totalSpentMinor: Long
+)
+
+data class FriendCardUi(
+    val friend: Friend,
+    val netBalanceMinor: Long
+)
+
+data class AppUiState(
+    val isLoading: Boolean = true,
+    val currentUser: User = User(id = LOCAL_SELF_ID, name = "You", defaultCurrency = "INR"),
+    val groupCards: List<GroupCardUi> = emptyList(),
+    val groups: List<Group> = emptyList(),
+    val allMembers: List<GroupMember> = emptyList(),
+    val allExpenses: List<Expense> = emptyList(),
+    val allSettlements: List<com.example.smartsplit.domain.model.Settlement> = emptyList(),
+    val friendCards: List<FriendCardUi> = emptyList(),
+    val friends: List<Friend> = emptyList(),
+    val activityLogs: List<ActivityLog> = emptyList(),
+    val pendingSyncCount: Int = 0,
+    val darkThemeOverride: Boolean? = null,
+    val dynamicColorEnabled: Boolean = false,
+    val simplifyDebts: Boolean = true,
+    val isBusy: Boolean = false
+) {
+    fun membersFor(groupId: String): List<GroupMember> = allMembers.filter { it.groupId == groupId }
+    fun expensesFor(groupId: String): List<Expense> = allExpenses.filter { it.groupId == groupId }
+    fun settlementsFor(groupId: String): List<com.example.smartsplit.domain.model.Settlement> =
+        allSettlements.filter { it.groupId == groupId }
+}
+
+sealed interface AppEvent {
+    data class Toast(val message: String) : AppEvent
+    data class ExpenseDeleted(val expenseId: String, val title: String) : AppEvent
+    data class GroupCreated(val groupId: String) : AppEvent
+}
+
+@HiltViewModel
+class SmartSplitViewModel @Inject constructor(
+    private val repository: SmartSplitRepository,
+    val calculateSplitUseCase: CalculateSplitUseCase,
+    private val addExpenseUseCase: AddExpenseUseCase,
+    private val computeBalancesUseCase: ComputeBalancesUseCase,
+    private val simplifyDebtsUseCase: SimplifyDebtsUseCase,
+    private val settleUpUseCase: SettleUpUseCase
+) : ViewModel() {
+
+    private val darkThemeOverride = MutableStateFlow<Boolean?>(null)
+    private val dynamicColorEnabled = MutableStateFlow(false)
+    private val simplifyDebts = MutableStateFlow(true)
+    private val isBusy = MutableStateFlow(false)
+
+    private val _events = MutableSharedFlow<AppEvent>(extraBufferCapacity = 4)
+    val events: SharedFlow<AppEvent> = _events.asSharedFlow()
+
+    val uiState: StateFlow<AppUiState> = combine(
+        combine(
+            repository.observeCurrentUser(),
+            repository.observeGroups(),
+            repository.observeAllMembers(),
+            repository.observeAllExpenses(),
+            repository.observeAllSettlements()
+        ) { user, groups, members, expenses, settlements ->
+            LedgerSnapshot(user, groups, members, expenses, settlements)
+        },
+        combine(
+            repository.observeFriends(),
+            repository.observeAllActivityLogs(),
+            repository.observePendingSyncCount()
+        ) { friends, logs, pending ->
+            MetaSnapshot(friends, logs, pending)
+        },
+        combine(darkThemeOverride, dynamicColorEnabled, simplifyDebts, isBusy) { dark, dyn, simp, busy ->
+            PrefsSnapshot(dark, dyn, simp, busy)
+        }
+    ) { ledger, meta, prefs ->
+        val me = ledger.user ?: User(id = LOCAL_SELF_ID, name = "You", defaultCurrency = "INR")
+
+        val groupCards = ledger.groups.map { group ->
+            val members = ledger.members.filter { it.groupId == group.id }
+            val expenses = ledger.expenses.filter { it.groupId == group.id }
+            val settlements = ledger.settlements.filter { it.groupId == group.id }
+            val summary = computeBalancesUseCase.summarize(me.id, members, expenses, settlements)
+            GroupCardUi(
+                group = group,
+                memberCount = members.count { it.isActive && !it.isDeleted },
+                yourNetMinor = summary.yourNetBalanceMinor,
+                totalSpentMinor = summary.totalSpentMinor
+            )
+        }
+
+        // Compute net balance per friend across all groups
+        val friendCards = meta.friends.map { friend ->
+            var net = 0L
+            ledger.groups.forEach { group ->
+                val members = ledger.members.filter { it.groupId == group.id }
+                val hasMe = members.any { it.userId == me.id }
+                val hasFriend = members.any { it.userId == friend.friendUserId }
+                if (hasMe && hasFriend) {
+                    val expenses = ledger.expenses.filter { it.groupId == group.id }
+                    val settlements = ledger.settlements.filter { it.groupId == group.id }
+                    val pairwise = simplifyDebtsUseCase.directPairwise(members, expenses, settlements, group.baseCurrency)
+                    pairwise.forEach { transfer ->
+                        if (transfer.fromUserId == friend.friendUserId && transfer.toUserId == me.id) net += transfer.amountMinor
+                        if (transfer.fromUserId == me.id && transfer.toUserId == friend.friendUserId) net -= transfer.amountMinor
+                    }
+                }
+            }
+            FriendCardUi(friend = friend, netBalanceMinor = net)
+        }
+
+        AppUiState(
+            isLoading = false,
+            currentUser = me,
+            groupCards = groupCards,
+            groups = ledger.groups,
+            allMembers = ledger.members,
+            allExpenses = ledger.expenses,
+            allSettlements = ledger.settlements,
+            friendCards = friendCards,
+            friends = meta.friends,
+            activityLogs = meta.logs,
+            pendingSyncCount = meta.pending,
+            darkThemeOverride = prefs.dark,
+            dynamicColorEnabled = prefs.dyn,
+            simplifyDebts = prefs.simp,
+            isBusy = prefs.busy
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = AppUiState(isLoading = true)
+    )
+
+    private data class LedgerSnapshot(
+        val user: User?,
+        val groups: List<Group>,
+        val members: List<GroupMember>,
+        val expenses: List<Expense>,
+        val settlements: List<com.example.smartsplit.domain.model.Settlement>
+    )
+
+    private data class MetaSnapshot(
+        val friends: List<Friend>,
+        val logs: List<ActivityLog>,
+        val pending: Int
+    )
+
+    private data class PrefsSnapshot(
+        val dark: Boolean?,
+        val dyn: Boolean,
+        val simp: Boolean,
+        val busy: Boolean
+    )
+
+    fun groupSummary(groupId: String): GroupSummary {
+        val s = uiState.value
+        return computeBalancesUseCase.summarize(
+            currentUserId = s.currentUser.id,
+            members = s.membersFor(groupId),
+            expenses = s.expensesFor(groupId),
+            settlements = s.settlementsFor(groupId)
+        )
+    }
+
+    fun groupBalances(groupId: String): List<BalanceEntry> {
+        val s = uiState.value
+        return computeBalancesUseCase(
+            members = s.membersFor(groupId),
+            expenses = s.expensesFor(groupId),
+            settlements = s.settlementsFor(groupId)
+        )
+    }
+
+    fun groupTransfers(groupId: String, simplified: Boolean, currency: String): List<DebtTransfer> {
+        val s = uiState.value
+        return if (simplified) {
+            simplifyDebtsUseCase(groupBalances(groupId), currency)
+        } else {
+            simplifyDebtsUseCase.directPairwise(
+                s.membersFor(groupId),
+                s.expensesFor(groupId),
+                s.settlementsFor(groupId),
+                currency
+            )
+        }
+    }
+
+    fun toggleDarkTheme(currentlyDark: Boolean) {
+        darkThemeOverride.value = !currentlyDark
+    }
+
+    fun toggleDynamicColor(enabled: Boolean) {
+        dynamicColorEnabled.value = enabled
+    }
+
+    fun toggleSimplifyDebts(enabled: Boolean) {
+        simplifyDebts.value = enabled
+    }
+
+    fun saveProfile(name: String, phone: String?, email: String?, upiId: String?, defaultCurrency: String) {
+        val cleanName = name.trim().ifEmpty { "You" }
+        val current = uiState.value.currentUser
+        viewModelScope.launch {
+            repository.upsertUser(
+                current.copy(
+                    name = cleanName,
+                    phone = phone?.trim()?.takeIf { it.isNotEmpty() },
+                    email = email?.trim()?.takeIf { it.isNotEmpty() },
+                    upiId = upiId?.trim()?.takeIf { it.isNotEmpty() },
+                    defaultCurrency = defaultCurrency.uppercase(),
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            _events.tryEmit(AppEvent.Toast("Profile updated"))
+        }
+    }
+
+    fun addFriend(name: String, phone: String?, email: String?, upiId: String?) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val me = uiState.value.currentUser
+        val friendId = "f_${UUID.randomUUID().toString().take(8)}"
+        viewModelScope.launch {
+            repository.upsertFriend(
+                Friend(
+                    id = friendId,
+                    ownerUserId = me.id,
+                    friendUserId = "u_${UUID.randomUUID().toString().take(8)}",
+                    displayName = cleanName,
+                    phone = phone?.trim()?.takeIf { it.isNotEmpty() },
+                    email = email?.trim()?.takeIf { it.isNotEmpty() },
+                    upiId = upiId?.trim()?.takeIf { it.isNotEmpty() },
+                    currency = me.defaultCurrency,
+                    updatedAt = now,
+                    syncStatus = SyncStatus.PENDING_CREATE
+                )
+            )
+            _events.tryEmit(AppEvent.Toast("Added $cleanName"))
+        }
+    }
+
+    fun deleteFriend(friendId: String) {
+        viewModelScope.launch {
+            repository.softDeleteFriend(friendId)
+        }
+    }
+
+    fun createGroup(
+        name: String,
+        baseCurrency: String,
+        budgetText: String,
+        selectedFriends: List<Friend>,
+        extraMemberNames: List<String>
+    ) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty() || isBusy.value) return
+        val now = System.currentTimeMillis()
+        val me = uiState.value.currentUser
+        val groupId = "g_${UUID.randomUUID().toString().take(8)}"
+        val inviteCode = UUID.randomUUID().toString().replace("-", "").take(6).uppercase()
+        val budgetMinor = MoneyFormatter.parseMajorToMinor(budgetText)?.takeIf { it > 0L }
+
+        val group = Group(
+            id = groupId,
+            name = cleanName,
+            baseCurrency = baseCurrency.uppercase(),
+            startDateMillis = now,
+            budgetMinor = budgetMinor,
+            inviteCode = inviteCode,
+            createdBy = me.id,
+            updatedAt = now,
+            syncStatus = SyncStatus.PENDING_CREATE
+        )
+
+        val members = buildList {
+            add(
+                GroupMember(
+                    groupId = groupId,
+                    userId = me.id,
+                    displayName = me.name,
+                    role = MemberRole.ADMIN,
+                    upiId = me.upiId,
+                    isActive = true,
+                    joinedAt = now,
+                    updatedAt = now,
+                    syncStatus = SyncStatus.PENDING_CREATE
+                )
+            )
+            selectedFriends.forEach { friend ->
+                add(
+                    GroupMember(
+                        groupId = groupId,
+                        userId = friend.friendUserId,
+                        displayName = friend.displayName,
+                        role = MemberRole.MEMBER,
+                        upiId = friend.upiId,
+                        isActive = true,
+                        joinedAt = now,
+                        updatedAt = now,
+                        syncStatus = SyncStatus.PENDING_CREATE
+                    )
+                )
+            }
+            extraMemberNames
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .forEach { rawName ->
+                    add(
+                        GroupMember(
+                            groupId = groupId,
+                            userId = "u_${UUID.randomUUID().toString().take(8)}",
+                            displayName = rawName,
+                            role = MemberRole.MEMBER,
+                            isActive = true,
+                            joinedAt = now,
+                            updatedAt = now,
+                            syncStatus = SyncStatus.PENDING_CREATE
+                        )
+                    )
+                }
+        }
+
+        val log = ActivityLog(
+            id = UUID.randomUUID().toString(),
+            groupId = groupId,
+            entityId = groupId,
+            actorUserId = me.id,
+            action = ActivityAction.GROUP_CREATED,
+            summary = "${me.name} created \"$cleanName\"",
+            timestampMillis = now,
+            updatedAt = now,
+            syncStatus = SyncStatus.PENDING_CREATE
+        )
+
+        viewModelScope.launch {
+            isBusy.value = true
+            try {
+                // Ensure current user record exists locally as well
+                repository.upsertUser(me)
+                repository.createGroup(group, members, log)
+                _events.tryEmit(AppEvent.GroupCreated(groupId))
+            } finally {
+                isBusy.value = false
+            }
+        }
+    }
+
+    fun addMemberToGroup(groupId: String, name: String, upiId: String?, friendUserId: String? = null) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val me = uiState.value.currentUser
+        val userId = friendUserId ?: "u_${UUID.randomUUID().toString().take(8)}"
+        viewModelScope.launch {
+            val member = GroupMember(
+                groupId = groupId,
+                userId = userId,
+                displayName = cleanName,
+                role = MemberRole.MEMBER,
+                upiId = upiId?.trim()?.takeIf { it.isNotEmpty() },
+                isActive = true,
+                joinedAt = now,
+                updatedAt = now,
+                syncStatus = SyncStatus.PENDING_CREATE
+            )
+            val log = ActivityLog(
+                id = UUID.randomUUID().toString(),
+                groupId = groupId,
+                entityId = userId,
+                actorUserId = me.id,
+                action = ActivityAction.MEMBER_JOINED,
+                summary = "$cleanName joined the group",
+                timestampMillis = now,
+                updatedAt = now,
+                syncStatus = SyncStatus.PENDING_CREATE
+            )
+            repository.addGroupMember(member, log)
+            _events.tryEmit(AppEvent.Toast("Added $cleanName"))
+        }
+    }
+
+    fun removeMemberFromGroup(groupId: String, userId: String) {
+        viewModelScope.launch {
+            repository.removeGroupMember(groupId, userId, uiState.value.currentUser.id)
+        }
+    }
+
+    fun deleteGroup(groupId: String) {
+        viewModelScope.launch {
+            repository.softDeleteGroup(groupId)
+            _events.tryEmit(AppEvent.Toast("Group removed"))
+        }
+    }
+
+    fun saveExpense(params: AddExpenseUseCase.Params, onSuccess: () -> Unit, onError: (String) -> Unit) {
+        if (isBusy.value) return
+        viewModelScope.launch {
+            isBusy.value = true
+            try {
+                when (val result = addExpenseUseCase(params)) {
+                    is AppResult.Success -> {
+                        _events.tryEmit(AppEvent.Toast("Expense saved"))
+                        onSuccess()
+                    }
+                    is AppResult.Failure -> onError(result.error.message)
+                }
+            } finally {
+                isBusy.value = false
+            }
+        }
+    }
+
+    fun deleteExpense(expense: Expense) {
+        viewModelScope.launch {
+            repository.softDeleteExpense(expense.id, uiState.value.currentUser.id, System.currentTimeMillis())
+            _events.tryEmit(AppEvent.ExpenseDeleted(expense.id, expense.title))
+        }
+    }
+
+    fun undoDeleteExpense(expenseId: String) {
+        viewModelScope.launch {
+            repository.restoreExpense(expenseId, uiState.value.currentUser.id, System.currentTimeMillis())
+        }
+    }
+
+    fun recordSettlement(
+        groupId: String,
+        fromUserId: String,
+        fromName: String,
+        toUserId: String,
+        toName: String,
+        amountMinor: Long,
+        currency: String,
+        method: PaymentMethod,
+        note: String?
+    ) {
+        if (isBusy.value) return
+        viewModelScope.launch {
+            isBusy.value = true
+            try {
+                when (
+                    val result = settleUpUseCase(
+                        SettleUpUseCase.Params(
+                            groupId = groupId,
+                            fromUserId = fromUserId,
+                            fromName = fromName,
+                            toUserId = toUserId,
+                            toName = toName,
+                            amountMinor = amountMinor,
+                            currency = currency,
+                            method = method,
+                            referenceNote = note,
+                            createdBy = uiState.value.currentUser.id
+                        )
+                    )
+                ) {
+                    is AppResult.Success -> _events.tryEmit(
+                        AppEvent.Toast("Settled ${MoneyFormatter.format(amountMinor, currency)}")
+                    )
+                    is AppResult.Failure -> _events.tryEmit(AppEvent.Toast(result.error.message))
+                }
+            } finally {
+                isBusy.value = false
+            }
+        }
+    }
+
+    fun emitToast(message: String) {
+        _events.tryEmit(AppEvent.Toast(message))
+    }
+
+    fun clearAllLocalData() {
+        viewModelScope.launch {
+            repository.clearAllLocalData()
+            _events.tryEmit(AppEvent.Toast("All local data cleared"))
+        }
+    }
+}

@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">SmartSplit</string>
+    <string name="nav_groups">समूह</string>
+    <string name="nav_friends">दोस्त</string>
+    <string name="nav_activity">गतिविधि</string>
+    <string name="nav_account">खाता</string>
+    <string name="net_balance_label">आपका कुल बैलेंस</string>
+    <string name="others_owe_you">आपको मिलेंगे</string>
+    <string name="you_owe_others">आपको देने हैं</string>
+    <string name="all_settled_up">सब हिसाब बराबर</string>
+    <string name="simplify_debts_label">हिसाब सरल करें</string>
+    <string name="add_friend_cta">दोस्त जोड़ें</string>
+    <string name="new_trip_cta">नई ट्रिप</string>
+</resources>

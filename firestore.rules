@@ -1,0 +1,650 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (SmartSplit)
+// ===============================================================
+//
+// This prototype security rules file mirrors SmartSplit's Room entities
+// (app/src/main/java/com/example/smartsplit/data/local/entity/Entities.kt)
+// and enforces strict least-privilege access, schema validation, size bounds,
+// and soft-delete semantics.
+//
+// HARDENING NOTES:
+//   - Epoch millis fields (updatedAt, dateMillis, joinedAt, createdAt,
+//     timestampMillis) are stored as bounded ints to match the offline-first
+//     Android schema. For stronger tamper resistance in production, migrate
+//     server-authored timestamps to Firestore `timestamp` with request.time.
+//   - Firestore CEL cannot iterate over arbitrary list elements; memberIds and
+//     adminIds are bounded in size and cross-checked with hasAll()/in. Use a
+//     Cloud Function or Admin SDK if strict per-element UID lookup is needed.
+//   - `groups/{groupId}/members/{memberId}.role` is UI metadata only; ALL
+//     authorization checks derive admin authority from `groups/{groupId}.adminIds`.
+//   - `splitType` is restricted to the 5 core types (EQUAL, EXACT, PERCENTAGE,
+//     SHARES, ITEMIZED). Expand only if sync enables the remaining enum values
+//     in SplitType.kt (ADJUSTMENT, BY_PERSON_PERCENTAGE, FULL_AMOUNT_LOAN,
+//     REIMBURSEMENT).
+//   - `photoUrl`, `coverImageUrl`, and `receiptPhotoUri` require http(s) URLs.
+//     Upload local files to Firebase Storage first and store the download URL.
+//
+// Collection: users/{userId}
+//   Owner-only read/write (contains PII: email, phone, upiId).
+//   Required: id (string, == userId, immutable), name (string, 1..100),
+//             defaultCurrency (string, ISO-4217 3 uppercase letters),
+//             updatedAt (int, 0..9999999999999), isDeleted (bool)
+//   Optional: email (string|null, email format, <=254),
+//             phone (string|null, <=30),
+//             photoUrl (string|null, http(s) URL, <=2048),
+//             upiId (string|null, <=100)
+//
+// Subcollection: users/{userId}/friends/{friendId}
+//   Owner-only read/write.
+//   Required: id (string, == friendId, immutable),
+//             ownerUserId (string, == userId, immutable),
+//             friendUserId (string, 1..128, immutable),
+//             displayName (string, 1..100),
+//             netBalanceMinor (int, -9000000000000..9000000000000),
+//             currency (string, ISO-4217),
+//             updatedAt (int, 0..9999999999999), isDeleted (bool)
+//   Optional: phone (string|null, <=30),
+//             email (string|null, email format, <=254),
+//             upiId (string|null, <=100),
+//             syncStatus (string enum)
+//
+// Collection: groups/{groupId}
+//   Read: authenticated users whose uid is in resource.data.memberIds.
+//   Create: creator == uid, uid in memberIds & adminIds, isDeleted == false.
+//   Update: group members only; memberIds/adminIds/isDeleted changes restricted
+//           to admins, EXCEPT a member may remove themselves from memberIds
+//           (and adminIds if not the sole admin).
+//   Delete: denied (soft-delete via isDeleted == true by admin only).
+//   Required: id (string, == groupId, immutable), name (string, 1..100),
+//             baseCurrency (string, ISO-4217), inviteCode (string, 4..32),
+//             createdBy (string, 1..128, immutable),
+//             memberIds (list, 1..100), adminIds (list, 1..20, subset of memberIds),
+//             updatedAt (int, 0..9999999999999), isDeleted (bool)
+//   Optional: coverImageUrl (string|null, http(s) URL, <=2048),
+//             startDateMillis (int|null, 0..9999999999999),
+//             endDateMillis (int|null, 0..9999999999999),
+//             budgetMinor (int|null, 0..999999999999),
+//             syncStatus (string enum)
+//
+// Subcollection: groups/{groupId}/members/{memberId}
+//   Read: group members.
+//   Create: group admin, OR group creator during atomic initial group creation.
+//   Update: group admin, OR self-update for non-role profile fields only.
+//   Delete: denied (no hard delete).
+//   Required: groupId (string, == groupId, immutable),
+//             userId (string, == memberId, immutable),
+//             displayName (string, 1..100),
+//             role (string: ADMIN|MEMBER),
+//             isActive (bool),
+//             joinedAt (int, 0..9999999999999, immutable),
+//             updatedAt (int, 0..9999999999999), isDeleted (bool)
+//   Optional: upiId (string|null, <=100),
+//             photoUrl (string|null, http(s) URL, <=2048),
+//             syncStatus (string enum)
+//
+// Subcollection: groups/{groupId}/expenses/{expenseId}
+//   Read/Create/Update: group members only; createdBy immutable; no hard delete.
+//   Required: id (string, == expenseId, immutable),
+//             groupId (string, == groupId, immutable),
+//             title (string, 1..200),
+//             amountMinor (int, 0..999999999999),
+//             currency (string, ISO-4217),
+//             exchangeRateToBase (number >0 <=1000000 OR positive decimal string <=24),
+//             dateMillis (int, 0..9999999999999),
+//             category (ExpenseCategory enum),
+//             splitType (EQUAL|EXACT|PERCENTAGE|SHARES|ITEMIZED),
+//             createdBy (string, 1..128, immutable),
+//             updatedAt (int, 0..9999999999999), isDeleted (bool)
+//   Optional: notes (string|null, <=2000),
+//             receiptPhotoUri (string|null, http(s) URL, <=2048),
+//             taxMinor (int|null, 0..999999999999),
+//             tipMinor (int|null, 0..999999999999),
+//             serviceChargeMinor (int|null, 0..999999999999),
+//             syncStatus (string enum)
+//
+// Subcollection: groups/{groupId}/settlements/{settlementId}
+//   Read/Create/Update: group members only; no hard delete.
+//   Business rules: amountMinor > 0, fromUserId != toUserId, createdBy == uid on create.
+//   Required: id (string, == settlementId, immutable),
+//             groupId (string, == groupId, immutable),
+//             fromUserId (string, 1..128), toUserId (string, 1..128),
+//             amountMinor (int, 1..999999999999),
+//             currency (string, ISO-4217),
+//             method (CASH|UPI|BANK_TRANSFER|OTHER),
+//             dateMillis (int, 0..9999999999999),
+//             createdBy (string, 1..128, immutable),
+//             updatedAt (int, 0..9999999999999), isDeleted (bool)
+//   Optional: referenceNote (string|null, <=500),
+//             syncStatus (string enum)
+//
+// Subcollection: groups/{groupId}/activityLogs/{logId}
+//   Read/Create: group members only; actorUserId == uid on create.
+//   Update/Delete: denied (immutable audit log).
+//   Required: id (string, == logId), groupId (string, == groupId),
+//             entityId (string, 1..128), actorUserId (string, 1..128),
+//             action (ActivityAction enum), summary (string, 1..500),
+//             timestampMillis (int, 0..9999999999999),
+//             updatedAt (int, 0..9999999999999), isDeleted (bool)
+//   Optional: previousSnapshotJson (string|null, <=10000),
+//             syncStatus (string enum)
+//
+// Subcollection: groups/{groupId}/expenses/{expenseId}/comments/{commentId}
+//   Read/Create: group members only (expense must exist on create).
+//   Update/Soft-delete: only authorUserId (must still be a group member).
+//   Delete: denied (soft-delete via isDeleted == true).
+//   Required: id (string, == commentId, immutable),
+//             groupId (string, == groupId, immutable),
+//             expenseId (string, == expenseId, immutable),
+//             authorUserId (string, 1..128, immutable),
+//             body (string, 1..2000),
+//             createdAt (int, 0..9999999999999, immutable),
+//             updatedAt (int, 0..9999999999999), isDeleted (bool)
+//   Optional: reactionEmoji (string|null, <=16),
+//             syncStatus (string enum)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Core Auth & Ownership Helpers
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function groupPath(groupId) {
+      return /databases/$(database)/documents/groups/$(groupId);
+    }
+
+    function expensePath(groupId, expenseId) {
+      return /databases/$(database)/documents/groups/$(groupId)/expenses/$(expenseId);
+    }
+
+    function isGroupMember(groupId) {
+      return isAuthenticated() &&
+        exists(groupPath(groupId)) &&
+        request.auth.uid in get(groupPath(groupId)).data.memberIds;
+    }
+
+    function isActiveGroupMember(groupId) {
+      return isAuthenticated() &&
+        exists(groupPath(groupId)) &&
+        get(groupPath(groupId)).data.isDeleted == false &&
+        request.auth.uid in get(groupPath(groupId)).data.memberIds;
+    }
+
+    function isGroupAdmin(groupId) {
+      return isAuthenticated() &&
+        exists(groupPath(groupId)) &&
+        request.auth.uid in get(groupPath(groupId)).data.memberIds &&
+        request.auth.uid in get(groupPath(groupId)).data.adminIds;
+    }
+
+    // Allows the creator of a brand-new group to write initial member docs
+    // inside the same atomic batch/transaction as the group creation.
+    function isCreatingInitialGroupMember(groupId, memberId) {
+      return isAuthenticated() &&
+        !exists(groupPath(groupId)) &&
+        existsAfter(groupPath(groupId)) &&
+        getAfter(groupPath(groupId)).data.createdBy == request.auth.uid &&
+        request.auth.uid in getAfter(groupPath(groupId)).data.adminIds &&
+        memberId in getAfter(groupPath(groupId)).data.memberIds;
+    }
+
+    // ===============================================================
+    // Schema & Primitive Validation Helpers
+    // ===============================================================
+
+    function hasRequiredAndOnlyAllowed(data, requiredFields, allowedFields) {
+      return data.keys().hasAll(requiredFields) &&
+        data.keys().hasOnly(allowedFields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        isValidString(data[field], minLen, maxLen);
+    }
+
+    function isValidIntRange(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    function isValidOptionalIntRange(data, field, minVal, maxVal) {
+      return !(field in data) ||
+        data[field] == null ||
+        isValidIntRange(data[field], minVal, maxVal);
+    }
+
+    function isValidEpochMillis(val) {
+      return isValidIntRange(val, 0, 9999999999999);
+    }
+
+    function isValidOptionalEpochMillis(data, field) {
+      return isValidOptionalIntRange(data, field, 0, 9999999999999);
+    }
+
+    function isValidCurrencyCode(code) {
+      return code is string && code.matches("^[A-Z]{3}$");
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() >= 3 &&
+        email.size() <= 254 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidOptionalEmail(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        isValidEmail(data[field]);
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+        url.size() <= 2048 &&
+        url.matches("^https?://.+");
+    }
+
+    function isValidOptionalUrl(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        isValidUrl(data[field]);
+    }
+
+    function isValidOptionalPhone(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string &&
+          data[field].size() >= 5 &&
+          data[field].size() <= 30 &&
+          data[field].matches("^[+]?[0-9\\s\\-()]+$"));
+    }
+
+    function isValidOptionalSyncStatus(data) {
+      return !('syncStatus' in data) ||
+        data.syncStatus in ['SYNCED', 'PENDING_CREATE', 'PENDING_UPDATE', 'PENDING_DELETE'];
+    }
+
+    function isValidListBounds(listVal, minSize, maxSize) {
+      return listVal is list && listVal.size() >= minSize && listVal.size() <= maxSize;
+    }
+
+    function isValidExchangeRate(rate) {
+      return (rate is number && rate > 0 && rate <= 1000000) ||
+        (rate is string &&
+          rate.size() > 0 &&
+          rate.size() <= 24 &&
+          rate.matches("^(0*[1-9]\\d*(\\.\\d{1,8})?|0+\\.\\d*[1-9]\\d*)$"));
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidUser(data, userId) {
+      let required = ['id', 'name', 'defaultCurrency', 'updatedAt', 'isDeleted'];
+      let allowed = ['id', 'name', 'email', 'phone', 'photoUrl', 'upiId',
+                     'defaultCurrency', 'updatedAt', 'isDeleted'];
+      return hasRequiredAndOnlyAllowed(data, required, allowed) &&
+        data.id == userId &&
+        isValidString(data.name, 1, 100) &&
+        isValidOptionalEmail(data, 'email') &&
+        isValidOptionalPhone(data, 'phone') &&
+        isValidOptionalUrl(data, 'photoUrl') &&
+        isValidOptionalString(data, 'upiId', 3, 100) &&
+        isValidCurrencyCode(data.defaultCurrency) &&
+        isValidEpochMillis(data.updatedAt) &&
+        data.isDeleted is bool;
+    }
+
+    function isValidFriend(data, userId, friendId) {
+      let required = ['id', 'ownerUserId', 'friendUserId', 'displayName',
+                      'netBalanceMinor', 'currency', 'updatedAt', 'isDeleted'];
+      let allowed = ['id', 'ownerUserId', 'friendUserId', 'displayName', 'phone',
+                     'email', 'upiId', 'netBalanceMinor', 'currency',
+                     'updatedAt', 'isDeleted', 'syncStatus'];
+      return hasRequiredAndOnlyAllowed(data, required, allowed) &&
+        data.id == friendId &&
+        data.ownerUserId == userId &&
+        isValidString(data.friendUserId, 1, 128) &&
+        isValidString(data.displayName, 1, 100) &&
+        isValidOptionalPhone(data, 'phone') &&
+        isValidOptionalEmail(data, 'email') &&
+        isValidOptionalString(data, 'upiId', 3, 100) &&
+        isValidIntRange(data.netBalanceMinor, -9000000000000, 9000000000000) &&
+        isValidCurrencyCode(data.currency) &&
+        isValidEpochMillis(data.updatedAt) &&
+        data.isDeleted is bool &&
+        isValidOptionalSyncStatus(data);
+    }
+
+    function isValidGroup(data, groupId) {
+      let required = ['id', 'name', 'baseCurrency', 'inviteCode', 'createdBy',
+                      'memberIds', 'adminIds', 'updatedAt', 'isDeleted'];
+      let allowed = ['id', 'name', 'coverImageUrl', 'baseCurrency',
+                     'startDateMillis', 'endDateMillis', 'budgetMinor',
+                     'inviteCode', 'createdBy', 'memberIds', 'adminIds',
+                     'updatedAt', 'isDeleted', 'syncStatus'];
+      return hasRequiredAndOnlyAllowed(data, required, allowed) &&
+        data.id == groupId &&
+        isValidString(data.name, 1, 100) &&
+        isValidOptionalUrl(data, 'coverImageUrl') &&
+        isValidCurrencyCode(data.baseCurrency) &&
+        isValidOptionalEpochMillis(data, 'startDateMillis') &&
+        isValidOptionalEpochMillis(data, 'endDateMillis') &&
+        (!('startDateMillis' in data) || !('endDateMillis' in data) ||
+          data.startDateMillis == null || data.endDateMillis == null ||
+          data.endDateMillis >= data.startDateMillis) &&
+        isValidOptionalIntRange(data, 'budgetMinor', 0, 999999999999) &&
+        isValidString(data.inviteCode, 4, 32) &&
+        isValidString(data.createdBy, 1, 128) &&
+        isValidListBounds(data.memberIds, 1, 100) &&
+        isValidListBounds(data.adminIds, 1, 20) &&
+        data.memberIds.hasAll(data.adminIds) &&
+        isValidEpochMillis(data.updatedAt) &&
+        data.isDeleted is bool &&
+        isValidOptionalSyncStatus(data);
+    }
+
+    // Checks that the caller is only removing themselves from memberIds
+    // (and from adminIds if they are an admin and NOT the sole admin).
+    function isValidLeaveGroup() {
+      let affected = request.resource.data.diff(resource.data).affectedKeys();
+      let uid = request.auth.uid;
+      let oldMembers = resource.data.memberIds;
+      let newMembers = request.resource.data.memberIds;
+      let oldAdmins = resource.data.adminIds;
+      let newAdmins = request.resource.data.adminIds;
+
+      return resource.data.isDeleted == false &&
+        affected.hasOnly(['memberIds', 'adminIds', 'updatedAt', 'syncStatus']) &&
+        uid in oldMembers &&
+        !(uid in newMembers) &&
+        oldMembers.hasAll(newMembers) &&
+        newMembers.size() == oldMembers.size() - 1 &&
+        (
+          (!(uid in oldAdmins) && newAdmins == oldAdmins) ||
+          (uid in oldAdmins &&
+            oldAdmins.size() > 1 &&
+            !(uid in newAdmins) &&
+            oldAdmins.hasAll(newAdmins) &&
+            newAdmins.size() == oldAdmins.size() - 1)
+        );
+    }
+
+    function isValidGroupMember(data, groupId, memberId) {
+      let required = ['groupId', 'userId', 'displayName', 'role',
+                      'isActive', 'joinedAt', 'updatedAt', 'isDeleted'];
+      let allowed = ['groupId', 'userId', 'displayName', 'role', 'upiId',
+                     'photoUrl', 'isActive', 'joinedAt', 'updatedAt',
+                     'isDeleted', 'syncStatus'];
+      return hasRequiredAndOnlyAllowed(data, required, allowed) &&
+        data.groupId == groupId &&
+        data.userId == memberId &&
+        isValidString(data.displayName, 1, 100) &&
+        data.role in ['ADMIN', 'MEMBER'] &&
+        isValidOptionalString(data, 'upiId', 3, 100) &&
+        isValidOptionalUrl(data, 'photoUrl') &&
+        data.isActive is bool &&
+        isValidEpochMillis(data.joinedAt) &&
+        isValidEpochMillis(data.updatedAt) &&
+        data.isDeleted is bool &&
+        isValidOptionalSyncStatus(data);
+    }
+
+    function isValidExpense(data, groupId, expenseId) {
+      let required = ['id', 'groupId', 'title', 'amountMinor', 'currency',
+                      'exchangeRateToBase', 'dateMillis', 'category',
+                      'splitType', 'createdBy', 'updatedAt', 'isDeleted'];
+      let allowed = ['id', 'groupId', 'title', 'amountMinor', 'currency',
+                     'exchangeRateToBase', 'dateMillis', 'category',
+                     'splitType', 'notes', 'receiptPhotoUri', 'taxMinor',
+                     'tipMinor', 'serviceChargeMinor', 'createdBy',
+                     'updatedAt', 'isDeleted', 'syncStatus'];
+      return hasRequiredAndOnlyAllowed(data, required, allowed) &&
+        data.id == expenseId &&
+        data.groupId == groupId &&
+        isValidString(data.title, 1, 200) &&
+        isValidIntRange(data.amountMinor, 0, 999999999999) &&
+        isValidCurrencyCode(data.currency) &&
+        isValidExchangeRate(data.exchangeRateToBase) &&
+        isValidEpochMillis(data.dateMillis) &&
+        data.category in [
+          'FOOD', 'TRAVEL', 'STAY', 'ENTERTAINMENT', 'SHOPPING',
+          'UTILITIES', 'RENT', 'GROCERIES', 'HEALTH', 'OTHER'
+        ] &&
+        data.splitType in ['EQUAL', 'EXACT', 'PERCENTAGE', 'SHARES', 'ITEMIZED'] &&
+        isValidOptionalString(data, 'notes', 0, 2000) &&
+        isValidOptionalUrl(data, 'receiptPhotoUri') &&
+        isValidOptionalIntRange(data, 'taxMinor', 0, 999999999999) &&
+        isValidOptionalIntRange(data, 'tipMinor', 0, 999999999999) &&
+        isValidOptionalIntRange(data, 'serviceChargeMinor', 0, 999999999999) &&
+        isValidString(data.createdBy, 1, 128) &&
+        isValidEpochMillis(data.updatedAt) &&
+        data.isDeleted is bool &&
+        isValidOptionalSyncStatus(data);
+    }
+
+    function isValidSettlement(data, groupId, settlementId) {
+      let required = ['id', 'groupId', 'fromUserId', 'toUserId', 'amountMinor',
+                      'currency', 'method', 'dateMillis', 'createdBy',
+                      'updatedAt', 'isDeleted'];
+      let allowed = ['id', 'groupId', 'fromUserId', 'toUserId', 'amountMinor',
+                     'currency', 'method', 'referenceNote', 'dateMillis',
+                     'createdBy', 'updatedAt', 'isDeleted', 'syncStatus'];
+      return hasRequiredAndOnlyAllowed(data, required, allowed) &&
+        data.id == settlementId &&
+        data.groupId == groupId &&
+        isValidString(data.fromUserId, 1, 128) &&
+        isValidString(data.toUserId, 1, 128) &&
+        data.fromUserId != data.toUserId &&
+        isValidIntRange(data.amountMinor, 1, 999999999999) &&
+        isValidCurrencyCode(data.currency) &&
+        data.method in ['CASH', 'UPI', 'BANK_TRANSFER', 'OTHER'] &&
+        isValidOptionalString(data, 'referenceNote', 0, 500) &&
+        isValidEpochMillis(data.dateMillis) &&
+        isValidString(data.createdBy, 1, 128) &&
+        isValidEpochMillis(data.updatedAt) &&
+        data.isDeleted is bool &&
+        isValidOptionalSyncStatus(data);
+    }
+
+    function isValidActivityLog(data, groupId, logId) {
+      let required = ['id', 'groupId', 'entityId', 'actorUserId', 'action',
+                      'summary', 'timestampMillis', 'updatedAt', 'isDeleted'];
+      let allowed = ['id', 'groupId', 'entityId', 'actorUserId', 'action',
+                     'summary', 'previousSnapshotJson', 'timestampMillis',
+                     'updatedAt', 'isDeleted', 'syncStatus'];
+      return hasRequiredAndOnlyAllowed(data, required, allowed) &&
+        data.id == logId &&
+        data.groupId == groupId &&
+        isValidString(data.entityId, 1, 128) &&
+        isValidString(data.actorUserId, 1, 128) &&
+        data.action in [
+          'GROUP_CREATED', 'MEMBER_JOINED', 'MEMBER_REMOVED',
+          'EXPENSE_ADDED', 'EXPENSE_UPDATED', 'EXPENSE_DELETED',
+          'EXPENSE_RESTORED', 'SETTLEMENT_RECORDED', 'COMMENT_ADDED'
+        ] &&
+        isValidString(data.summary, 1, 500) &&
+        isValidOptionalString(data, 'previousSnapshotJson', 0, 10000) &&
+        isValidEpochMillis(data.timestampMillis) &&
+        isValidEpochMillis(data.updatedAt) &&
+        data.isDeleted is bool &&
+        isValidOptionalSyncStatus(data);
+    }
+
+    function isValidComment(data, groupId, expenseId, commentId) {
+      let required = ['id', 'groupId', 'expenseId', 'authorUserId',
+                      'body', 'createdAt', 'updatedAt', 'isDeleted'];
+      let allowed = ['id', 'groupId', 'expenseId', 'authorUserId', 'body',
+                     'reactionEmoji', 'createdAt', 'updatedAt',
+                     'isDeleted', 'syncStatus'];
+      return hasRequiredAndOnlyAllowed(data, required, allowed) &&
+        data.id == commentId &&
+        data.groupId == groupId &&
+        data.expenseId == expenseId &&
+        isValidString(data.authorUserId, 1, 128) &&
+        isValidString(data.body, 1, 2000) &&
+        isValidOptionalString(data, 'reactionEmoji', 1, 16) &&
+        isValidEpochMillis(data.createdAt) &&
+        isValidEpochMillis(data.updatedAt) &&
+        data.isDeleted is bool &&
+        isValidOptionalSyncStatus(data);
+    }
+
+    // ===============================================================
+    // Users (Owner-Only PII Protection)
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+        isValidUser(request.resource.data, userId) &&
+        request.resource.data.isDeleted == false;
+      allow update: if isOwner(userId) &&
+        isValidUser(request.resource.data, userId) &&
+        areImmutableFieldsUnchanged(['id']);
+      allow delete: if isOwner(userId);
+
+      // Private friend list scoped strictly to the owning user
+      match /friends/{friendId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidFriend(request.resource.data, userId, friendId);
+        allow update: if isOwner(userId) &&
+          isValidFriend(request.resource.data, userId, friendId) &&
+          areImmutableFieldsUnchanged(['id', 'ownerUserId', 'friendUserId']);
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    // ===============================================================
+    // Groups & Subcollections
+    // ===============================================================
+
+    match /groups/{groupId} {
+      // Supports client query: .whereArrayContains("memberIds", auth.uid)
+      allow read: if isAuthenticated() &&
+        request.auth.uid in resource.data.memberIds;
+
+      allow create: if isAuthenticated() &&
+        isValidGroup(request.resource.data, groupId) &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.auth.uid in request.resource.data.memberIds &&
+        request.auth.uid in request.resource.data.adminIds &&
+        request.resource.data.isDeleted == false;
+
+      allow update: if isAuthenticated() &&
+        isValidGroup(request.resource.data, groupId) &&
+        areImmutableFieldsUnchanged(['id', 'createdBy']) &&
+        request.auth.uid in resource.data.memberIds &&
+        (
+          // Admin: full update including memberIds, adminIds, and soft-delete
+          (request.auth.uid in resource.data.adminIds) ||
+          // Any member (or non-sole admin): leave group by removing self only
+          isValidLeaveGroup() ||
+          // Non-admin member: metadata updates only; cannot alter roles/members/invite/deletion
+          (resource.data.isDeleted == false &&
+            areImmutableFieldsUnchanged(['id', 'createdBy', 'memberIds', 'adminIds', 'isDeleted', 'inviteCode']))
+        );
+
+      // Hard deletes disallowed; admins soft-delete via isDeleted == true
+      allow delete: if false;
+
+      // Group Members
+      match /members/{memberId} {
+        allow read: if isGroupMember(groupId);
+        allow create: if isValidGroupMember(request.resource.data, groupId, memberId) &&
+          (isGroupAdmin(groupId) || isCreatingInitialGroupMember(groupId, memberId));
+        allow update: if isValidGroupMember(request.resource.data, groupId, memberId) &&
+          areImmutableFieldsUnchanged(['groupId', 'userId', 'joinedAt']) &&
+          (
+            isGroupAdmin(groupId) ||
+            (isOwner(memberId) &&
+              isGroupMember(groupId) &&
+              request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['displayName', 'upiId', 'photoUrl', 'updatedAt', 'syncStatus']))
+          );
+        allow delete: if false;
+      }
+
+      // Expenses
+      match /expenses/{expenseId} {
+        allow read: if isGroupMember(groupId);
+        allow create: if isActiveGroupMember(groupId) &&
+          isValidExpense(request.resource.data, groupId, expenseId) &&
+          request.resource.data.createdBy == request.auth.uid &&
+          request.resource.data.isDeleted == false;
+        allow update: if isActiveGroupMember(groupId) &&
+          isValidExpense(request.resource.data, groupId, expenseId) &&
+          areImmutableFieldsUnchanged(['id', 'groupId', 'createdBy']);
+        allow delete: if false;
+
+        // Expense Comments
+        match /comments/{commentId} {
+          allow read: if isGroupMember(groupId);
+          allow create: if isActiveGroupMember(groupId) &&
+            exists(expensePath(groupId, expenseId)) &&
+            isValidComment(request.resource.data, groupId, expenseId, commentId) &&
+            request.resource.data.authorUserId == request.auth.uid &&
+            request.resource.data.isDeleted == false;
+          allow update: if isActiveGroupMember(groupId) &&
+            isOwner(resource.data.authorUserId) &&
+            isValidComment(request.resource.data, groupId, expenseId, commentId) &&
+            areImmutableFieldsUnchanged(['id', 'groupId', 'expenseId', 'authorUserId', 'createdAt']);
+          allow delete: if false;
+        }
+      }
+
+      // Settlements
+      match /settlements/{settlementId} {
+        allow read: if isGroupMember(groupId);
+        allow create: if isActiveGroupMember(groupId) &&
+          isValidSettlement(request.resource.data, groupId, settlementId) &&
+          request.resource.data.createdBy == request.auth.uid &&
+          request.resource.data.isDeleted == false;
+        allow update: if isActiveGroupMember(groupId) &&
+          isValidSettlement(request.resource.data, groupId, settlementId) &&
+          areImmutableFieldsUnchanged(['id', 'groupId', 'createdBy']);
+        allow delete: if false;
+      }
+
+      // Immutable Activity Logs
+      match /activityLogs/{logId} {
+        allow read: if isGroupMember(groupId);
+        allow create: if isActiveGroupMember(groupId) &&
+          isValidActivityLog(request.resource.data, groupId, logId) &&
+          request.resource.data.actorUserId == request.auth.uid &&
+          request.resource.data.isDeleted == false;
+        allow update, delete: if false;
+      }
+    }
+
+    // ===============================================================
+    // Default Deny All Other Paths
+    // ===============================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
