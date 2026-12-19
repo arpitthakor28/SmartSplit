@@ -7,11 +7,12 @@
 A native Android expense-splitting app built with **Kotlin**, **Jetpack Compose (Material 3)**, **Hilt**, **Room** (offline-first), and **Clean Architecture** (`data` / `domain` / `ui`).
 
 ## Download APK
-- **Latest Debug APK (`v2.4`)**: [Download `SmartSplit-v2.4-debug.apk`](https://github.com/arpitthakor28/SmartSplit/raw/main/releases/SmartSplit-v2.4-debug.apk) (Android 7.0+ / API 24+)
-- **File on GitHub**: [`releases/SmartSplit-v2.4-debug.apk`](releases/SmartSplit-v2.4-debug.apk)
+- **Latest Debug APK (`v2.5`)**: [Download `SmartSplit-v2.5-debug.apk`](https://github.com/arpitthakor28/SmartSplit/raw/main/releases/SmartSplit-v2.5-debug.apk) (Android 7.0+ / API 24+, Firebase live sync enabled)
+- **File on GitHub**: [`releases/SmartSplit-v2.5-debug.apk`](releases/SmartSplit-v2.5-debug.apk)
 
 ## Features
-- **Groups & Trips**: Create trips with base currency, budget progress bar & overspend warning, cross-device **Share Invite (`SS1-`)**, **Share All Expenses (`SS2-`)** with automatic last-write-wins merge across all trip members, **Join Group** dialog with Paste support, admin/member roles, and member management.
+- **Real-Time Cloud Sync**: Automatic Firebase Auth + Cloud Firestore real-time listeners (`FirebaseSyncManager`) + `WorkManager` offline retry (`SyncWorker`) + instant push on every save. Join any group from another phone using the 6-letter invite code (`invites/{code}` lookup) or paste `SS1-`/`SS2-` offline snapshots.
+- **Groups & Trips**: Create trips with base currency, budget progress bar & overspend warning, **Share Invite / Share All Expenses**, **Join Group** dialog with Paste support, admin/member roles, and member management.
 - **Trip Pool**: Collect pre-trip contributions (per member or all members), pay expenses directly with the **Use Trip Pool** button, track live remaining/overdrawn balances, and view contribution history.
 - **Other Payments**: Direct member-to-member payments (e.g., 1 person pays for 5 friends) are tracked completely separately from the Trip Pool — showing exactly who owes whom directly.
 - **Full Expense Details**: Tap any expense to inspect who paid, how it was split, itemized lines, tax/tip/service, notes, comments, and delete/undo.

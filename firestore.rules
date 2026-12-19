@@ -14,9 +14,14 @@ rules_version = '2';
 //     timestampMillis) are stored as bounded ints to match the offline-first
 //     Android schema. For stronger tamper resistance in production, migrate
 //     server-authored timestamps to Firestore `timestamp` with request.time.
-//   - Firestore CEL cannot iterate over arbitrary list elements; memberIds and
-//     adminIds are bounded in size and cross-checked with hasAll()/in. Use a
-//     Cloud Function or Admin SDK if strict per-element UID lookup is needed.
+//   - Firestore CEL cannot iterate over arbitrary list elements; memberIds,
+//     adminIds, and expense payers/splits/items arrays are bounded in size and
+//     memberIds/adminIds are cross-checked with hasAll()/in. Use a Cloud
+//     Function or Admin SDK if strict per-element validation is needed.
+//   - Self-join on `groups/{groupId}` lets an authenticated user who knows a
+//     `groupId` append only their own UID to `memberIds` (no admin/metadata
+//     changes). Ensure group IDs remain high-entropy unguessable UUIDs, or
+//     move invite redemption to a Cloud Function for stricter invite gating.
 //   - `groups/{groupId}/members/{memberId}.role` is UI metadata only; ALL
 //     authorization checks derive admin authority from `groups/{groupId}.adminIds`.
 //   - `splitType` is restricted to the 5 core types (EQUAL, EXACT, PERCENTAGE,
@@ -50,12 +55,29 @@ rules_version = '2';
 //             upiId (string|null, <=100),
 //             syncStatus (string enum)
 //
+// Collection: invites/{inviteCode}
+//   Lookup table mapping short invite codes to groupId/groupName.
+//   Get: any authenticated user (list denied to prevent code scraping).
+//   Create: active group admin (or group creator in the same atomic batch),
+//           createdBy == uid.
+//   Update: group admin only; inviteCode, groupId, createdBy immutable.
+//   Delete: group admin only.
+//   Required (and only allowed):
+//     inviteCode (string, 4..10, == doc ID, immutable),
+//     groupId (string, 1..128, immutable),
+//     groupName (string, 1..100),
+//     createdBy (string, 1..128, == uid on create, immutable),
+//     updatedAt (int, 0..9999999999999)
+//
 // Collection: groups/{groupId}
 //   Read: authenticated users whose uid is in resource.data.memberIds.
 //   Create: creator == uid, uid in memberIds & adminIds, isDeleted == false.
 //   Update: group members only; memberIds/adminIds/isDeleted changes restricted
-//           to admins, EXCEPT a member may remove themselves from memberIds
-//           (and adminIds if not the sole admin).
+//           to admins, EXCEPT:
+//             - a member may remove themselves from memberIds (and adminIds if
+//               not the sole admin), or
+//             - an authenticated non-member may self-join an active group by
+//               only appending their own UID to memberIds (admins unchanged).
 //   Delete: denied (soft-delete via isDeleted == true by admin only).
 //   Required: id (string, == groupId, immutable), name (string, 1..100),
 //             baseCurrency (string, ISO-4217), inviteCode (string, 4..32),
@@ -70,7 +92,10 @@ rules_version = '2';
 //
 // Subcollection: groups/{groupId}/members/{memberId}
 //   Read: group members.
-//   Create: group admin, OR group creator during atomic initial group creation.
+//   Create: group admin, group creator during atomic initial group creation,
+//           OR self-create of memberId == uid with role == 'MEMBER' and
+//           isDeleted == false when getAfter(group) has uid in memberIds and
+//           isDeleted == false.
 //   Update: group admin, OR self-update for non-role profile fields only.
 //   Delete: denied (no hard delete).
 //   Required: groupId (string, == groupId, immutable),
@@ -102,6 +127,9 @@ rules_version = '2';
 //             taxMinor (int|null, 0..999999999999),
 //             tipMinor (int|null, 0..999999999999),
 //             serviceChargeMinor (int|null, 0..999999999999),
+//             payers (list|null, <=100),
+//             splits (list|null, <=100),
+//             items (list|null, <=100),
 //             syncStatus (string enum)
 //
 // Subcollection: groups/{groupId}/settlements/{settlementId}
@@ -205,6 +233,24 @@ service cloud.firestore {
         request.auth.uid in get(groupPath(groupId)).data.adminIds;
     }
 
+    function isActiveGroupAdmin(groupId) {
+      return isGroupAdmin(groupId) &&
+        get(groupPath(groupId)).data.isDeleted == false;
+    }
+
+    // Allows the creator of a brand-new group to write its invite lookup doc
+    // inside the same atomic batch/transaction as the group creation.
+    function isCreatingInitialGroupInvite(groupId, inviteCode) {
+      return isAuthenticated() &&
+        !exists(groupPath(groupId)) &&
+        existsAfter(groupPath(groupId)) &&
+        getAfter(groupPath(groupId)).data.isDeleted == false &&
+        getAfter(groupPath(groupId)).data.createdBy == request.auth.uid &&
+        request.auth.uid in getAfter(groupPath(groupId)).data.memberIds &&
+        request.auth.uid in getAfter(groupPath(groupId)).data.adminIds &&
+        getAfter(groupPath(groupId)).data.inviteCode == inviteCode;
+    }
+
     // Allows the creator of a brand-new group to write initial member docs
     // inside the same atomic batch/transaction as the group creation.
     function isCreatingInitialGroupMember(groupId, memberId) {
@@ -214,6 +260,17 @@ service cloud.firestore {
         getAfter(groupPath(groupId)).data.createdBy == request.auth.uid &&
         request.auth.uid in getAfter(groupPath(groupId)).data.adminIds &&
         memberId in getAfter(groupPath(groupId)).data.memberIds;
+    }
+
+    // Allows an authenticated user to create their own MEMBER doc when joining
+    // an active group (in the same atomic batch as self-join or right after).
+    function isSelfJoiningGroupMember(groupId, memberId) {
+      return isOwner(memberId) &&
+        request.resource.data.role == 'MEMBER' &&
+        request.resource.data.isDeleted == false &&
+        existsAfter(groupPath(groupId)) &&
+        getAfter(groupPath(groupId)).data.isDeleted == false &&
+        request.auth.uid in getAfter(groupPath(groupId)).data.memberIds;
     }
 
     // ===============================================================
@@ -304,6 +361,12 @@ service cloud.firestore {
       return listVal is list && listVal.size() >= minSize && listVal.size() <= maxSize;
     }
 
+    function isValidOptionalListBounds(data, field, maxSize) {
+      return !(field in data) ||
+        data[field] == null ||
+        isValidListBounds(data[field], 0, maxSize);
+    }
+
     function isValidExchangeRate(rate) {
       return (rate is number && rate > 0 && rate <= 1000000) ||
         (rate is string &&
@@ -351,6 +414,17 @@ service cloud.firestore {
         isValidEpochMillis(data.updatedAt) &&
         data.isDeleted is bool &&
         isValidOptionalSyncStatus(data);
+    }
+
+    function isValidInvite(data, inviteCode) {
+      let fields = ['inviteCode', 'groupId', 'groupName', 'createdBy', 'updatedAt'];
+      return hasRequiredAndOnlyAllowed(data, fields, fields) &&
+        isValidString(data.inviteCode, 4, 10) &&
+        data.inviteCode == inviteCode &&
+        isValidString(data.groupId, 1, 128) &&
+        isValidString(data.groupName, 1, 100) &&
+        isValidString(data.createdBy, 1, 128) &&
+        isValidEpochMillis(data.updatedAt);
     }
 
     function isValidGroup(data, groupId) {
@@ -407,6 +481,25 @@ service cloud.firestore {
         );
     }
 
+    // Checks that an authenticated non-member is only adding themselves to
+    // memberIds on an active group without modifying admins or other fields.
+    function isValidSelfJoinGroup() {
+      let affected = request.resource.data.diff(resource.data).affectedKeys();
+      let uid = request.auth.uid;
+      let oldMembers = resource.data.memberIds;
+      let newMembers = request.resource.data.memberIds;
+      let oldAdmins = resource.data.adminIds;
+      let newAdmins = request.resource.data.adminIds;
+
+      return resource.data.isDeleted == false &&
+        affected.hasOnly(['memberIds', 'updatedAt', 'syncStatus']) &&
+        !(uid in oldMembers) &&
+        uid in newMembers &&
+        newMembers.hasAll(oldMembers) &&
+        newMembers.size() == oldMembers.size() + 1 &&
+        newAdmins == oldAdmins;
+    }
+
     function isValidGroupMember(data, groupId, memberId) {
       let required = ['groupId', 'userId', 'displayName', 'role',
                       'isActive', 'joinedAt', 'updatedAt', 'isDeleted'];
@@ -434,8 +527,9 @@ service cloud.firestore {
       let allowed = ['id', 'groupId', 'title', 'amountMinor', 'currency',
                      'exchangeRateToBase', 'dateMillis', 'category',
                      'splitType', 'notes', 'receiptPhotoUri', 'taxMinor',
-                     'tipMinor', 'serviceChargeMinor', 'createdBy',
-                     'updatedAt', 'isDeleted', 'syncStatus'];
+                     'tipMinor', 'serviceChargeMinor', 'payers', 'splits',
+                     'items', 'createdBy', 'updatedAt', 'isDeleted',
+                     'syncStatus'];
       return hasRequiredAndOnlyAllowed(data, required, allowed) &&
         data.id == expenseId &&
         data.groupId == groupId &&
@@ -454,6 +548,9 @@ service cloud.firestore {
         isValidOptionalIntRange(data, 'taxMinor', 0, 999999999999) &&
         isValidOptionalIntRange(data, 'tipMinor', 0, 999999999999) &&
         isValidOptionalIntRange(data, 'serviceChargeMinor', 0, 999999999999) &&
+        isValidOptionalListBounds(data, 'payers', 100) &&
+        isValidOptionalListBounds(data, 'splits', 100) &&
+        isValidOptionalListBounds(data, 'items', 100) &&
         isValidString(data.createdBy, 1, 128) &&
         isValidEpochMillis(data.updatedAt) &&
         data.isDeleted is bool &&
@@ -593,15 +690,19 @@ service cloud.firestore {
       allow update: if isAuthenticated() &&
         isValidGroup(request.resource.data, groupId) &&
         areImmutableFieldsUnchanged(['id', 'createdBy']) &&
-        request.auth.uid in resource.data.memberIds &&
         (
-          // Admin: full update including memberIds, adminIds, and soft-delete
-          (request.auth.uid in resource.data.adminIds) ||
-          // Any member (or non-sole admin): leave group by removing self only
-          isValidLeaveGroup() ||
-          // Non-admin member: metadata updates only; cannot alter roles/members/invite/deletion
-          (resource.data.isDeleted == false &&
-            areImmutableFieldsUnchanged(['id', 'createdBy', 'memberIds', 'adminIds', 'isDeleted', 'inviteCode']))
+          (request.auth.uid in resource.data.memberIds &&
+            (
+              // Admin: full update including memberIds, adminIds, and soft-delete
+              (request.auth.uid in resource.data.adminIds) ||
+              // Any member (or non-sole admin): leave group by removing self only
+              isValidLeaveGroup() ||
+              // Non-admin member: metadata updates only; cannot alter roles/members/invite/deletion
+              (resource.data.isDeleted == false &&
+                areImmutableFieldsUnchanged(['id', 'createdBy', 'memberIds', 'adminIds', 'isDeleted', 'inviteCode']))
+            )) ||
+          // Authenticated non-member: self-join active group by adding self to memberIds only
+          isValidSelfJoinGroup()
         );
 
       // Hard deletes disallowed; admins soft-delete via isDeleted == true
@@ -611,7 +712,9 @@ service cloud.firestore {
       match /members/{memberId} {
         allow read: if isGroupMember(groupId);
         allow create: if isValidGroupMember(request.resource.data, groupId, memberId) &&
-          (isGroupAdmin(groupId) || isCreatingInitialGroupMember(groupId, memberId));
+          (isGroupAdmin(groupId) ||
+            isCreatingInitialGroupMember(groupId, memberId) ||
+            isSelfJoiningGroupMember(groupId, memberId));
         allow update: if isValidGroupMember(request.resource.data, groupId, memberId) &&
           areImmutableFieldsUnchanged(['groupId', 'userId', 'joinedAt']) &&
           (
@@ -687,6 +790,28 @@ service cloud.firestore {
           areImmutableFieldsUnchanged(['id', 'groupId', 'createdBy']);
         allow delete: if false;
       }
+    }
+
+    // ===============================================================
+    // Group Invite Code Lookup
+    // ===============================================================
+
+    match /invites/{inviteCode} {
+      // Allow single-document lookup by code, disallow collection listing/scraping
+      allow get: if isAuthenticated();
+      allow list: if false;
+
+      allow create: if isAuthenticated() &&
+        isValidInvite(request.resource.data, inviteCode) &&
+        request.resource.data.createdBy == request.auth.uid &&
+        (isActiveGroupAdmin(request.resource.data.groupId) ||
+          isCreatingInitialGroupInvite(request.resource.data.groupId, inviteCode));
+
+      allow update: if isGroupAdmin(resource.data.groupId) &&
+        isValidInvite(request.resource.data, inviteCode) &&
+        areImmutableFieldsUnchanged(['inviteCode', 'groupId', 'createdBy']);
+
+      allow delete: if isGroupAdmin(resource.data.groupId);
     }
 
     // ===============================================================

@@ -70,6 +70,7 @@ object InviteCodec {
     private val SYNC_REGEX = Regex("SS2-[A-Za-z0-9_-]{8,65532}")
     private val TOKEN_REGEX = Regex("SS1-[A-Za-z0-9_-]{8,16380}")
     private val SHORT_CODE_REGEX = Regex("^[A-Za-z0-9]{4,10}$")
+    private val LABELED_CODE_REGEX = Regex("invite\\s*code\\s*[:=-]?\\s*([A-Za-z0-9]{4,10})", RegexOption.IGNORE_CASE)
     private val DEEP_LINK_CODE_REGEX = Regex("smartsplit://join/([A-Za-z0-9]{4,10})", RegexOption.IGNORE_CASE)
     private val CURRENCY_REGEX = Regex("^[A-Z]{3}$")
 
@@ -259,7 +260,12 @@ object InviteCodec {
             return ParsedInvite.CodeOnly(code.uppercase())
         }
 
-        // 4. Plain short alphanumeric invite code
+        // 4. Labeled invite code inside a pasted message (e.g. "Invite code: ABC123")
+        LABELED_CODE_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.let { code ->
+            return ParsedInvite.CodeOnly(code.uppercase())
+        }
+
+        // 5. Plain short alphanumeric invite code
         if (SHORT_CODE_REGEX.matches(trimmed)) {
             return ParsedInvite.CodeOnly(trimmed.uppercase())
         }
@@ -305,22 +311,24 @@ object InviteCodec {
                 val isDeleted = m["del"] as? Boolean ?: false
 
                 val payers = (m["p"] as? List<Map<String, Any?>>).orEmpty().mapNotNull { p ->
-                    val uid = (p["i"] as? String)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                    val paid = (p["a"] as? Number)?.toLong()?.takeIf { it >= 0L } ?: return@mapNotNull null
-                    ExpensePayer(id, uid, paid)
+                    val uid = (p["i"] as? String)?.takeIf { it.isNotBlank() }
+                    val paid = (p["a"] as? Number)?.toLong()?.takeIf { it >= 0L }
+                    if (uid != null && paid != null) ExpensePayer(id, uid, paid) else null
                 }
                 val splits = (m["s"] as? List<Map<String, Any?>>).orEmpty().mapNotNull { s ->
-                    val uid = (s["i"] as? String)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                    val owed = (s["a"] as? Number)?.toLong()?.takeIf { it >= 0L } ?: return@mapNotNull null
+                    val uid = (s["i"] as? String)?.takeIf { it.isNotBlank() }
+                    val owed = (s["a"] as? Number)?.toLong()?.takeIf { it >= 0L }
                     val sv = (s["v"] as? String)?.let { runCatching { BigDecimal(it) }.getOrNull() }
-                    ExpenseSplit(id, uid, owed, sv)
+                    if (uid != null && owed != null) ExpenseSplit(id, uid, owed, sv) else null
                 }
                 val items = (m["it"] as? List<Map<String, Any?>>).orEmpty().mapNotNull { itMap ->
-                    val itemId = (itMap["id"] as? String)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                    val name = (itMap["n"] as? String)?.let { sanitizeText(it, 80) }?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                    val itemAmt = (itMap["a"] as? Number)?.toLong()?.takeIf { it >= 0L } ?: return@mapNotNull null
+                    val itemId = (itMap["id"] as? String)?.takeIf { it.isNotBlank() }
+                    val name = (itMap["n"] as? String)?.let { sanitizeText(it, 80) }?.takeIf { it.isNotEmpty() }
+                    val itemAmt = (itMap["a"] as? Number)?.toLong()?.takeIf { it >= 0L }
                     val assignees = (itMap["as"] as? List<String>).orEmpty()
-                    ExpenseItem(itemId, id, name, itemAmt, assignees)
+                    if (itemId != null && name != null && itemAmt != null) {
+                        ExpenseItem(itemId, id, name, itemAmt, assignees)
+                    } else null
                 }
 
                 Expense(

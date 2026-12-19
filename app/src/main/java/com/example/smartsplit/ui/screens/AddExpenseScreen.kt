@@ -380,7 +380,13 @@ fun AddExpenseScreen(
                             )
                         }
 
-                        if (!payFromPool && !multiPayer) {
+                        if (payFromPool) {
+                            Text(
+                                text = "Paid entirely from Trip Pool. No individual payer input needed.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else if (!multiPayer) {
                             Row(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)

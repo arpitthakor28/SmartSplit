@@ -60,6 +60,33 @@ interface GroupDao {
     @Query("SELECT * FROM groups WHERE UPPER(inviteCode) = UPPER(:inviteCode) AND isDeleted = 0 LIMIT 1")
     suspend fun findByInviteCode(inviteCode: String): GroupEntity?
 
+    @Query("SELECT * FROM groups WHERE isDeleted = 0")
+    suspend fun getAllActiveGroups(): List<GroupEntity>
+
+    @Query("SELECT * FROM groups WHERE id = :groupId LIMIT 1")
+    suspend fun getGroupById(groupId: String): GroupEntity?
+
+    @Query("SELECT * FROM groups WHERE syncStatus != :synced")
+    suspend fun getPendingGroups(synced: SyncStatus = SyncStatus.SYNCED): List<GroupEntity>
+
+    @Query("UPDATE groups SET syncStatus = :synced WHERE id = :groupId AND updatedAt = :updatedAt")
+    suspend fun markGroupSynced(groupId: String, updatedAt: Long, synced: SyncStatus = SyncStatus.SYNCED)
+
+    @Query("SELECT * FROM group_members WHERE groupId = :groupId AND syncStatus != :synced")
+    suspend fun getPendingMembers(groupId: String, synced: SyncStatus = SyncStatus.SYNCED): List<GroupMemberEntity>
+
+    @Query("SELECT * FROM group_members WHERE syncStatus != :synced")
+    suspend fun getAllPendingMembers(synced: SyncStatus = SyncStatus.SYNCED): List<GroupMemberEntity>
+
+    @Query("SELECT * FROM group_members WHERE groupId = :groupId AND userId = :userId LIMIT 1")
+    suspend fun getMember(groupId: String, userId: String): GroupMemberEntity?
+
+    @Query("SELECT * FROM group_members WHERE groupId = :groupId AND isDeleted = 0")
+    suspend fun getMembersSync(groupId: String): List<GroupMemberEntity>
+
+    @Query("UPDATE group_members SET syncStatus = :synced WHERE groupId = :groupId AND userId = :userId AND updatedAt = :updatedAt")
+    suspend fun markMemberSynced(groupId: String, userId: String, updatedAt: Long, synced: SyncStatus = SyncStatus.SYNCED)
+
     @Query("SELECT * FROM group_members WHERE groupId = :groupId AND isDeleted = 0 ORDER BY displayName ASC")
     fun observeMembers(groupId: String): Flow<List<GroupMemberEntity>>
 
@@ -107,6 +134,13 @@ interface ExpenseDao {
 
     @Query("SELECT * FROM expenses WHERE id = :expenseId LIMIT 1")
     suspend fun getExpenseById(expenseId: String): ExpenseEntity?
+
+    @Transaction
+    @Query("SELECT * FROM expenses WHERE syncStatus != :synced")
+    suspend fun getPendingExpensesWithDetails(synced: SyncStatus = SyncStatus.SYNCED): List<ExpenseWithDetails>
+
+    @Query("UPDATE expenses SET syncStatus = :synced WHERE id = :expenseId AND updatedAt = :updatedAt")
+    suspend fun markExpenseSynced(expenseId: String, updatedAt: Long, synced: SyncStatus = SyncStatus.SYNCED)
 
     @Query("SELECT COUNT(*) FROM expenses WHERE syncStatus != :synced")
     fun observePendingExpensesCount(synced: SyncStatus = SyncStatus.SYNCED): Flow<Int>
@@ -171,6 +205,12 @@ interface SettlementDao {
     @Query("SELECT * FROM settlements WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): SettlementEntity?
 
+    @Query("SELECT * FROM settlements WHERE syncStatus != :synced")
+    suspend fun getPendingSettlements(synced: SyncStatus = SyncStatus.SYNCED): List<SettlementEntity>
+
+    @Query("UPDATE settlements SET syncStatus = :synced WHERE id = :id AND updatedAt = :updatedAt")
+    suspend fun markSettlementSynced(id: String, updatedAt: Long, synced: SyncStatus = SyncStatus.SYNCED)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(settlement: SettlementEntity)
 }
@@ -194,6 +234,15 @@ interface ActivityDao {
 
     @Query("DELETE FROM activity_logs")
     suspend fun clearLogs()
+
+    @Query("SELECT * FROM activity_logs WHERE syncStatus != :synced")
+    suspend fun getPendingLogs(synced: SyncStatus = SyncStatus.SYNCED): List<ActivityLogEntity>
+
+    @Query("SELECT * FROM activity_logs WHERE id = :id LIMIT 1")
+    suspend fun getLogById(id: String): ActivityLogEntity?
+
+    @Query("UPDATE activity_logs SET syncStatus = :synced WHERE id = :id AND updatedAt = :updatedAt")
+    suspend fun markLogSynced(id: String, updatedAt: Long, synced: SyncStatus = SyncStatus.SYNCED)
 }
 
 @Dao
@@ -206,6 +255,15 @@ interface PoolContributionDao {
 
     @Query("SELECT * FROM pool_contributions WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): PoolContributionEntity?
+
+    @Query("SELECT * FROM pool_contributions WHERE syncStatus != :synced")
+    suspend fun getPendingContributions(synced: SyncStatus = SyncStatus.SYNCED): List<PoolContributionEntity>
+
+    @Query("UPDATE pool_contributions SET syncStatus = :synced WHERE id = :id AND updatedAt = :updatedAt")
+    suspend fun markContributionSynced(id: String, updatedAt: Long, synced: SyncStatus = SyncStatus.SYNCED)
+
+    @Query("SELECT * FROM pool_contributions WHERE syncStatus != :synced LIMIT 1")
+    suspend fun hasPending(synced: SyncStatus = SyncStatus.SYNCED): PoolContributionEntity?
 
     @Query("SELECT COUNT(*) FROM pool_contributions WHERE syncStatus != :synced")
     fun observePendingCount(synced: SyncStatus = SyncStatus.SYNCED): Flow<Int>

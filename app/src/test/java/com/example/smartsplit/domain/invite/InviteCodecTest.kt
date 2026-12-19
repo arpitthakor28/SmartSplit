@@ -64,6 +64,9 @@ class InviteCodecTest {
 
         val fromLink = InviteCodec.parse("smartsplit://join/goa26x")
         assertEquals(ParsedInvite.CodeOnly("GOA26X"), fromLink)
+
+        val fromLabeled = InviteCodec.parse("Join my SmartSplit group \"Goa Trip\"\nInvite code: goa26x")
+        assertEquals(ParsedInvite.CodeOnly("GOA26X"), fromLabeled)
     }
 
     @Test

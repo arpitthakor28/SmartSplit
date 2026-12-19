@@ -147,6 +147,7 @@ fun SmartSplitAppRoot(
                 AccountScreen(
                     state = state,
                     onSaveProfile = viewModel::saveProfile,
+                    onSyncNow = viewModel::triggerSyncNow,
                     onClearAllData = viewModel::clearAllLocalData
                 )
             }

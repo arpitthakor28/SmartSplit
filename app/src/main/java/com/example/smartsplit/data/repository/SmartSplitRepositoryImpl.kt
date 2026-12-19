@@ -1,7 +1,12 @@
 package com.example.smartsplit.data.repository
 
+import android.content.Context
 import androidx.room.withTransaction
 import com.example.smartsplit.data.local.SmartSplitDatabase
+import com.example.smartsplit.data.remote.FirebaseSyncManager
+import com.example.smartsplit.data.sync.SyncWorker
+import dagger.hilt.android.qualifiers.ApplicationContext
+import javax.inject.Provider
 import com.example.smartsplit.data.local.entity.ActivityLogEntity
 import com.example.smartsplit.data.local.entity.CommentEntity
 import com.example.smartsplit.data.local.entity.ExpenseEntity
@@ -36,8 +41,15 @@ import kotlinx.coroutines.flow.map
 
 @Singleton
 class SmartSplitRepositoryImpl @Inject constructor(
-    private val database: SmartSplitDatabase
+    @ApplicationContext private val context: Context,
+    private val database: SmartSplitDatabase,
+    private val syncManagerProvider: Provider<FirebaseSyncManager>
 ) : SmartSplitRepository {
+
+    private fun scheduleSync() {
+        runCatching { syncManagerProvider.get().triggerImmediatePush() }
+        runCatching { SyncWorker.enqueueImmediate(context) }
+    }
 
     private val userDao = database.userDao()
     private val friendDao = database.friendDao()
@@ -126,6 +138,7 @@ class SmartSplitRepositoryImpl @Inject constructor(
             )
             activityDao.upsertLog(ActivityLogEntity.fromDomain(activityLog))
         }
+        scheduleSync()
     }
 
     override suspend fun addGroupMember(member: GroupMember, activityLog: ActivityLog) {
@@ -133,6 +146,7 @@ class SmartSplitRepositoryImpl @Inject constructor(
             groupDao.upsertMember(GroupMemberEntity.fromDomain(member))
             activityDao.upsertLog(ActivityLogEntity.fromDomain(activityLog))
         }
+        scheduleSync()
     }
 
     override suspend fun removeGroupMember(groupId: String, userId: String, actorUserId: String) {
@@ -154,6 +168,7 @@ class SmartSplitRepositoryImpl @Inject constructor(
                 )
             )
         }
+        scheduleSync()
     }
 
     override suspend fun softDeleteGroup(groupId: String) {
@@ -165,6 +180,7 @@ class SmartSplitRepositoryImpl @Inject constructor(
             upsertExpenseGraph(expense)
             activityDao.upsertLog(ActivityLogEntity.fromDomain(activityLog))
         }
+        scheduleSync()
     }
 
     override suspend fun softDeleteExpense(expenseId: String, actorUserId: String, timestampMillis: Long) {
@@ -186,6 +202,7 @@ class SmartSplitRepositoryImpl @Inject constructor(
                 )
             )
         }
+        scheduleSync()
     }
 
     override suspend fun restoreExpense(expenseId: String, actorUserId: String, timestampMillis: Long) {
@@ -207,6 +224,7 @@ class SmartSplitRepositoryImpl @Inject constructor(
                 )
             )
         }
+        scheduleSync()
     }
 
     override suspend fun saveSettlement(settlement: Settlement, activityLog: ActivityLog) {
@@ -214,6 +232,7 @@ class SmartSplitRepositoryImpl @Inject constructor(
             settlementDao.upsert(SettlementEntity.fromDomain(settlement))
             activityDao.upsertLog(ActivityLogEntity.fromDomain(activityLog))
         }
+        scheduleSync()
     }
 
     override suspend fun savePoolContributions(contributions: List<PoolContribution>, activityLog: ActivityLog) {
@@ -221,6 +240,7 @@ class SmartSplitRepositoryImpl @Inject constructor(
             poolContributionDao.upsertAll(contributions.map { PoolContributionEntity.fromDomain(it) })
             activityDao.upsertLog(ActivityLogEntity.fromDomain(activityLog))
         }
+        scheduleSync()
     }
 
     override suspend fun softDeletePoolContribution(contributionId: String, actorUserId: String, timestampMillis: Long) {
@@ -242,6 +262,7 @@ class SmartSplitRepositoryImpl @Inject constructor(
                 )
             )
         }
+        scheduleSync()
     }
 
     override suspend fun mergeGroupSyncSnapshot(
@@ -281,6 +302,7 @@ class SmartSplitRepositoryImpl @Inject constructor(
             }
             activityDao.upsertLog(ActivityLogEntity.fromDomain(activityLog))
         }
+        scheduleSync()
         return mergedCount
     }
 

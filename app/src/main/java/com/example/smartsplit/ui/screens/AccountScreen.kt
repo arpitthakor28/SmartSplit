@@ -40,6 +40,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.smartsplit.R
+import com.example.smartsplit.data.remote.CloudSyncState
 import com.example.smartsplit.ui.viewmodel.AppUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -47,6 +48,7 @@ import com.example.smartsplit.ui.viewmodel.AppUiState
 fun AccountScreen(
     state: AppUiState,
     onSaveProfile: (name: String, phone: String?, email: String?, upiId: String?, currency: String) -> Unit,
+    onSyncNow: () -> Unit,
     onClearAllData: () -> Unit
 ) {
     var name by remember { mutableStateOf(state.currentUser.name) }
@@ -174,16 +176,26 @@ fun AccountScreen(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = stringResource(R.string.sync_section_title),
                             style = MaterialTheme.typography.titleMedium
                         )
+                        val syncText = when (val cs = state.cloudSyncState) {
+                            CloudSyncState.NotConfigured -> stringResource(R.string.sync_section_body)
+                            CloudSyncState.Connecting -> "Connecting to Firebase…"
+                            is CloudSyncState.Syncing -> "Syncing changes… (${state.pendingSyncCount} pending)"
+                            is CloudSyncState.Live -> "Live sync active · ID: ${cs.uid.take(8)} · ${state.pendingSyncCount} pending"
+                            is CloudSyncState.Error -> "Sync error: ${cs.message}"
+                        }
                         Text(
-                            text = stringResource(R.string.sync_section_body),
+                            text = syncText,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        OutlinedButton(onClick = onSyncNow, modifier = Modifier.fillMaxWidth()) {
+                            Text("Sync Now")
+                        }
                     }
                 }
             }

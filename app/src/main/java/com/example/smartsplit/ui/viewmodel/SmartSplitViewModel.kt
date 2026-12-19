@@ -2,6 +2,9 @@ package com.example.smartsplit.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.smartsplit.data.remote.CloudSyncState
+import com.example.smartsplit.data.remote.FirebaseSyncManager
+import com.example.smartsplit.data.remote.JoinInviteResult
 import com.example.smartsplit.domain.invite.InviteCodec
 import com.example.smartsplit.domain.invite.ParsedInvite
 import com.example.smartsplit.domain.model.ActivityAction
@@ -67,6 +70,7 @@ data class AppUiState(
     val friends: List<Friend> = emptyList(),
     val activityLogs: List<ActivityLog> = emptyList(),
     val pendingSyncCount: Int = 0,
+    val cloudSyncState: CloudSyncState = CloudSyncState.NotConfigured,
     val simplifyDebts: Boolean = true,
     val isBusy: Boolean = false
 ) {
@@ -87,6 +91,7 @@ sealed interface AppEvent {
 @HiltViewModel
 class SmartSplitViewModel @Inject constructor(
     private val repository: SmartSplitRepository,
+    private val syncManager: FirebaseSyncManager,
     val calculateSplitUseCase: CalculateSplitUseCase,
     private val addExpenseUseCase: AddExpenseUseCase,
     private val computeBalancesUseCase: ComputeBalancesUseCase,
@@ -118,9 +123,17 @@ class SmartSplitViewModel @Inject constructor(
         ) { friends, logs, pending, contributions ->
             MetaSnapshot(friends, logs, pending, contributions)
         },
-        combine(simplifyDebts, isBusy) { simp, busy -> simp to busy }
-    ) { ledger, meta, (simp, busy) ->
-        val me = ledger.user ?: User(id = LOCAL_SELF_ID, name = "You", defaultCurrency = "INR")
+        combine(simplifyDebts, isBusy, syncManager.syncState) { simp, busy, cloud ->
+            Triple(simp, busy, cloud)
+        }
+    ) { ledger, meta, (simp, busy, cloud) ->
+        val cloudUid = when (cloud) {
+            is CloudSyncState.Live -> cloud.uid
+            is CloudSyncState.Syncing -> cloud.uid
+            else -> null
+        }
+        val baseUser = ledger.user ?: User(id = cloudUid ?: LOCAL_SELF_ID, name = "You", defaultCurrency = "INR")
+        val me = if (cloudUid != null && baseUser.id == LOCAL_SELF_ID) baseUser.copy(id = cloudUid) else baseUser
 
         val groupCards = ledger.groups.map { group ->
             val members = ledger.members.filter { it.groupId == group.id }
@@ -170,6 +183,7 @@ class SmartSplitViewModel @Inject constructor(
             friends = meta.friends,
             activityLogs = meta.logs,
             pendingSyncCount = meta.pending,
+            cloudSyncState = cloud,
             simplifyDebts = simp,
             isBusy = busy
         )
@@ -312,7 +326,7 @@ class SmartSplitViewModel @Inject constructor(
     }
 
     fun buildInviteShareMessage(group: Group, members: List<GroupMember>): String =
-        InviteCodec.buildShareMessage(group, members)
+        "Join my SmartSplit group \"${group.name}\"\nInvite code: ${group.inviteCode}"
 
     fun buildSyncShareMessage(groupId: String): String? {
         val s = uiState.value
@@ -458,6 +472,22 @@ class SmartSplitViewModel @Inject constructor(
                 }
                 is ParsedInvite.FullInvite -> {
                     val payload = parsed.payload
+                    // Prefer real Firestore join when Firebase is configured so we never overwrite the creator's group!
+                    if (syncManager.isConfigured) {
+                        val me = uiState.value.currentUser
+                        when (val remote = syncManager.joinByRemoteInviteCode(payload.inviteCode, me.name, me.upiId)) {
+                            is JoinInviteResult.Joined -> {
+                                _events.tryEmit(AppEvent.Toast("Joined ${remote.groupName} — syncing live!"))
+                                _events.tryEmit(AppEvent.GroupCreated(remote.groupId))
+                                return@launch
+                            }
+                            is JoinInviteResult.Error -> {
+                                _events.tryEmit(AppEvent.Toast("Cloud join failed: ${remote.message}"))
+                                return@launch
+                            }
+                            JoinInviteResult.NotFound -> Unit // fall back to local invite import below
+                        }
+                    }
                     val existing = repository.findGroupByInviteCode(payload.inviteCode)
                     if (existing != null) {
                         joinExistingLocalGroupByCode(existing.inviteCode)
@@ -556,14 +586,49 @@ class SmartSplitViewModel @Inject constructor(
         }
     }
 
+    fun triggerSyncNow() {
+        if (!syncManager.isConfigured) {
+            _events.tryEmit(AppEvent.Toast("Add app/google-services.json to enable live cloud sync."))
+            return
+        }
+        viewModelScope.launch {
+            syncManager.startRealtimeSync()
+            val ok = syncManager.pushPendingChanges()
+            _events.tryEmit(AppEvent.Toast(if (ok) "Synced with cloud" else "Sync failed, will retry automatically"))
+        }
+    }
+
     private suspend fun joinExistingLocalGroupByCode(code: String) {
-        val group = repository.findGroupByInviteCode(code)
-        if (group == null) {
+        val localGroup = repository.findGroupByInviteCode(code)
+        if (localGroup == null) {
+            if (syncManager.isConfigured) {
+                val me = uiState.value.currentUser
+                when (val result = syncManager.joinByRemoteInviteCode(code, me.name, me.upiId)) {
+                    is JoinInviteResult.Joined -> {
+                        _events.tryEmit(AppEvent.Toast("Joined ${result.groupName} — syncing live!"))
+                        _events.tryEmit(AppEvent.GroupCreated(result.groupId))
+                        return
+                    }
+                    is JoinInviteResult.NotFound -> {
+                        _events.tryEmit(
+                            AppEvent.Toast("Group code $code not found in cloud. Ask your friend to open the group and tap Sync Now.")
+                        )
+                        return
+                    }
+                    is JoinInviteResult.Error -> {
+                        _events.tryEmit(
+                            AppEvent.Toast("Sync error: ${result.message}")
+                        )
+                        return
+                    }
+                }
+            }
             _events.tryEmit(
-                AppEvent.Toast("Group $code is not on this phone yet. Ask your friend to tap Share and send the full invite message starting with SS1-.")
+                AppEvent.Toast("Group $code not found. Add Firebase google-services.json for 6-letter sync, or paste the SS1- invite message.")
             )
             return
         }
+        val group = localGroup
         val me = uiState.value.currentUser
         val alreadyMember = uiState.value.membersFor(group.id).any { it.userId == me.id && it.isActive && !it.isDeleted }
         if (alreadyMember) {
@@ -746,6 +811,7 @@ class SmartSplitViewModel @Inject constructor(
                 // Ensure current user record exists locally as well
                 repository.upsertUser(me)
                 repository.createGroup(group, members, log)
+                runCatching { syncManager.pushPendingChanges() }
                 _events.tryEmit(AppEvent.GroupCreated(groupId))
             } finally {
                 isBusy.value = false
@@ -808,6 +874,7 @@ class SmartSplitViewModel @Inject constructor(
                 when (val result = addExpenseUseCase(params)) {
                     is AppResult.Success -> {
                         _events.tryEmit(AppEvent.Toast("Expense saved"))
+                        runCatching { syncManager.pushPendingChanges() }
                         onSuccess()
                     }
                     is AppResult.Failure -> onError(result.error.message)
@@ -862,9 +929,12 @@ class SmartSplitViewModel @Inject constructor(
                         )
                     )
                 ) {
-                    is AppResult.Success -> _events.tryEmit(
-                        AppEvent.Toast("Settled ${MoneyFormatter.format(amountMinor, currency)}")
-                    )
+                    is AppResult.Success -> {
+                        runCatching { syncManager.pushPendingChanges() }
+                        _events.tryEmit(
+                            AppEvent.Toast("Settled ${MoneyFormatter.format(amountMinor, currency)}")
+                        )
+                    }
                     is AppResult.Failure -> _events.tryEmit(AppEvent.Toast(result.error.message))
                 }
             } finally {
@@ -919,6 +989,7 @@ class SmartSplitViewModel @Inject constructor(
             isBusy.value = true
             try {
                 repository.savePoolContributions(entries, log)
+                runCatching { syncManager.pushPendingChanges() }
                 _events.tryEmit(AppEvent.Toast(summaryText))
             } finally {
                 isBusy.value = false

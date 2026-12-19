@@ -5,6 +5,11 @@ plugins {
     alias(libs.plugins.hilt.android)
 }
 
+// Activate Google Services automatically once app/google-services.json is provided.
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
 android {
     namespace = "com.example.smartsplit"
     compileSdk = 34
@@ -98,6 +103,12 @@ dependencies {
 
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.coroutines.play.services)
+
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.analytics.ktx)
+    implementation(libs.firebase.auth.ktx)
+    implementation(libs.firebase.firestore.ktx)
 
     testImplementation(libs.junit)
     testImplementation(libs.mockk)
