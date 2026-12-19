@@ -5,25 +5,28 @@ import com.example.smartsplit.domain.model.Expense
 import com.example.smartsplit.domain.model.GroupMember
 import com.example.smartsplit.domain.model.GroupSummary
 import com.example.smartsplit.domain.model.MoneyFormatter
+import com.example.smartsplit.domain.model.PoolContribution
+import com.example.smartsplit.domain.model.PoolSummary
 import com.example.smartsplit.domain.model.Settlement
 import com.example.smartsplit.domain.model.SyncStatus
+import com.example.smartsplit.domain.model.TRIP_POOL_USER_ID
 import javax.inject.Inject
 
 /**
- * Pure Kotlin balance engine.
- * Always computes net balances from immutable ledger entries (expenses + settlements),
- * ignoring soft-deleted rows and converting multi-currency expenses using their stored exchange rate.
+ * Pure Kotlin balance engine supporting direct member payments AND shared Trip Pool ("kitty")
+ * contributions / pool-paid expenses.
  *
  * Sign convention:
- * - Positive net balance: others owe this member (creditor).
- * - Negative net balance: this member owes others (debtor).
+ * - Positive net balance: others (or the Trip Pool) owe this member.
+ * - Negative net balance: this member owes others (or the Trip Pool is holding leftover cash).
  */
 class ComputeBalancesUseCase @Inject constructor() {
 
     operator fun invoke(
         members: List<GroupMember>,
         expenses: List<Expense>,
-        settlements: List<Settlement>
+        settlements: List<Settlement>,
+        contributions: List<PoolContribution> = emptyList()
     ): List<BalanceEntry> {
         val ledger = mutableMapOf<String, Long>()
         val names = mutableMapOf<String, String>()
@@ -33,11 +36,19 @@ class ComputeBalancesUseCase @Inject constructor() {
             names[member.userId] = member.displayName
         }
 
+        // Pre-trip pool contributions: member puts cash INTO the pool (+member, -TRIP_POOL)
+        contributions.filter { !it.isDeleted }.forEach { c ->
+            ledger[c.userId] = (ledger[c.userId] ?: 0L) + c.amountMinor
+            ledger[TRIP_POOL_USER_ID] = (ledger[TRIP_POOL_USER_ID] ?: 0L) - c.amountMinor
+            names[TRIP_POOL_USER_ID] = "Trip Pool"
+        }
+
         expenses.filter { !it.isDeleted }.forEach { expense ->
             val rate = expense.exchangeRateToBase
             expense.payers.forEach { payer ->
                 val basePaid = MoneyFormatter.convertMinor(payer.paidMinor, rate)
                 ledger[payer.userId] = (ledger[payer.userId] ?: 0L) + basePaid
+                if (payer.userId == TRIP_POOL_USER_ID) names[TRIP_POOL_USER_ID] = "Trip Pool"
             }
             expense.splits.forEach { split ->
                 val baseOwed = MoneyFormatter.convertMinor(split.owedMinor, rate)
@@ -46,27 +57,48 @@ class ComputeBalancesUseCase @Inject constructor() {
         }
 
         settlements.filter { !it.isDeleted }.forEach { settlement ->
-            // When `fromUserId` pays `toUserId`, `from`'s balance increases toward 0 and `to`'s decreases.
             ledger[settlement.fromUserId] = (ledger[settlement.fromUserId] ?: 0L) + settlement.amountMinor
             ledger[settlement.toUserId] = (ledger[settlement.toUserId] ?: 0L) - settlement.amountMinor
         }
 
+        // Omit TRIP_POOL entry if its balance is exactly 0 so settled pools stay clean.
         return ledger.entries
+            .filter { (userId, balance) -> userId != TRIP_POOL_USER_ID || balance != 0L }
             .map { (userId, balance) ->
                 BalanceEntry(
                     userId = userId,
-                    displayName = names[userId] ?: userId,
+                    displayName = names[userId] ?: if (userId == TRIP_POOL_USER_ID) "Trip Pool" else userId,
                     netBalanceMinor = balance
                 )
             }
             .sortedWith(compareByDescending<BalanceEntry> { it.netBalanceMinor }.thenBy { it.displayName })
     }
 
+    fun computePoolSummary(
+        expenses: List<Expense>,
+        contributions: List<PoolContribution>
+    ): PoolSummary {
+        val activeContributions = contributions.filter { !it.isDeleted }
+        val contributed = activeContributions.sumOf { it.amountMinor }
+        val spentFromPool = expenses.filter { !it.isDeleted }.sumOf { expense ->
+            expense.payers
+                .filter { it.userId == TRIP_POOL_USER_ID }
+                .sumOf { MoneyFormatter.convertMinor(it.paidMinor, expense.exchangeRateToBase) }
+        }
+        return PoolSummary(
+            totalContributedMinor = contributed,
+            totalSpentFromPoolMinor = spentFromPool,
+            remainingMinor = contributed - spentFromPool,
+            contributionCount = activeContributions.size
+        )
+    }
+
     fun summarize(
         currentUserId: String,
         members: List<GroupMember>,
         expenses: List<Expense>,
-        settlements: List<Settlement>
+        settlements: List<Settlement>,
+        contributions: List<PoolContribution> = emptyList()
     ): GroupSummary {
         val activeExpenses = expenses.filter { !it.isDeleted }
         var totalSpent = 0L
@@ -84,15 +116,20 @@ class ComputeBalancesUseCase @Inject constructor() {
                 .sumOf { MoneyFormatter.convertMinor(it.owedMinor, rate) }
         }
 
-        val balances = invoke(members, activeExpenses, settlements)
+        val yourContributed = contributions
+            .filter { !it.isDeleted && it.userId == currentUserId }
+            .sumOf { it.amountMinor }
+
+        val balances = invoke(members, activeExpenses, settlements, contributions)
         val yourNet = balances.firstOrNull { it.userId == currentUserId }?.netBalanceMinor ?: 0L
         val pendingCount =
             expenses.count { it.syncStatus != SyncStatus.SYNCED } +
-                settlements.count { it.syncStatus != SyncStatus.SYNCED }
+                settlements.count { it.syncStatus != SyncStatus.SYNCED } +
+                contributions.count { it.syncStatus != SyncStatus.SYNCED }
 
         return GroupSummary(
             totalSpentMinor = totalSpent,
-            yourPaidMinor = yourPaid,
+            yourPaidMinor = yourPaid + yourContributed,
             yourShareMinor = yourShare,
             yourNetBalanceMinor = yourNet,
             pendingSyncCount = pendingCount

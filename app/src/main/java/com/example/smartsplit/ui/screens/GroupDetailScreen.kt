@@ -69,12 +69,15 @@ import com.example.smartsplit.domain.model.GroupMember
 import com.example.smartsplit.domain.model.MemberRole
 import com.example.smartsplit.domain.model.MoneyFormatter
 import com.example.smartsplit.domain.model.PaymentMethod
+import com.example.smartsplit.domain.model.PoolContribution
+import com.example.smartsplit.domain.model.PoolSummary
 import com.example.smartsplit.domain.model.SplitType
 import com.example.smartsplit.ui.components.BalanceHeroCard
 import com.example.smartsplit.ui.components.EmptyStateView
 import com.example.smartsplit.ui.components.ExpenseRowCard
 import com.example.smartsplit.ui.components.GroupBudgetCard
 import com.example.smartsplit.ui.components.ParticipantAvatar
+import com.example.smartsplit.ui.components.TripPoolCard
 import com.example.smartsplit.ui.components.splitTypeLabel
 import com.example.smartsplit.ui.theme.LocalMoneyColors
 import com.example.smartsplit.ui.theme.MoneyNumericStyle
@@ -88,7 +91,7 @@ fun GroupDetailScreen(
     state: AppUiState,
     viewModel: SmartSplitViewModel,
     onBack: () -> Unit,
-    onAddExpense: (String) -> Unit,
+    onAddExpense: (groupId: String, fromPool: Boolean) -> Unit,
     onGroupDeleted: () -> Unit,
     onMessage: (String) -> Unit
 ) {
@@ -101,7 +104,9 @@ fun GroupDetailScreen(
 
     val members = state.membersFor(groupId)
     val expenses = state.expensesFor(groupId)
+    val contributions = state.contributionsFor(groupId)
     val summary = viewModel.groupSummary(groupId)
+    val poolSummary = viewModel.groupPoolSummary(groupId)
     val balances = viewModel.groupBalances(groupId)
     val transfers = viewModel.groupTransfers(groupId, state.simplifyDebts, group.baseCurrency)
     val memberNames = members.associate { it.userId to it.displayName }
@@ -111,6 +116,7 @@ fun GroupDetailScreen(
     var splitFilter by remember { mutableStateOf<SplitType?>(null) }
     var settleTarget by remember { mutableStateOf<DebtTransfer?>(null) }
     var showAddMember by remember { mutableStateOf(false) }
+    var showAddContribution by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     val inviteShareText = stringResource(R.string.group_invite_share_text, group.name, group.inviteCode)
@@ -165,7 +171,7 @@ fun GroupDetailScreen(
         floatingActionButton = {
             if (selectedTab == 0) {
                 ExtendedFloatingActionButton(
-                    onClick = { onAddExpense(groupId) },
+                    onClick = { onAddExpense(groupId, false) },
                     icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
                     text = { Text(stringResource(R.string.add_expense_title)) },
                     containerColor = MaterialTheme.colorScheme.primary,
@@ -211,6 +217,7 @@ fun GroupDetailScreen(
                     currency = group.baseCurrency,
                     budgetGroup = group,
                     summary = summary,
+                    poolSummary = poolSummary,
                     currentUserId = state.currentUser.id,
                     memberNames = memberNames,
                     expenses = filteredExpenses,
@@ -219,7 +226,9 @@ fun GroupDetailScreen(
                     splitFilter = splitFilter,
                     onFilterChange = { splitFilter = it },
                     onDeleteExpense = viewModel::deleteExpense,
-                    onAddExpense = { onAddExpense(groupId) }
+                    onAddExpense = { onAddExpense(groupId, false) },
+                    onAddContribution = { showAddContribution = true },
+                    onPayFromPool = { onAddExpense(groupId, true) }
                 )
                 1 -> GroupBalancesTab(
                     currency = group.baseCurrency,
@@ -227,7 +236,10 @@ fun GroupDetailScreen(
                     onToggleSimplify = viewModel::toggleSimplifyDebts,
                     transfers = transfers,
                     balances = balances,
-                    onSettleClick = { settleTarget = it }
+                    contributions = contributions,
+                    memberNames = memberNames,
+                    onSettleClick = { settleTarget = it },
+                    onDeleteContribution = viewModel::deletePoolContribution
                 )
                 2 -> GroupMembersTab(
                     members = members,
@@ -294,6 +306,24 @@ fun GroupDetailScreen(
         )
     }
 
+    if (showAddContribution) {
+        AddContributionDialog(
+            members = members.filter { it.isActive && !it.isDeleted },
+            currency = group.baseCurrency,
+            onDismiss = { showAddContribution = false },
+            onSave = { contributors, amountMinorEach, note ->
+                showAddContribution = false
+                viewModel.addPoolContribution(
+                    groupId = groupId,
+                    contributors = contributors,
+                    amountMinorEach = amountMinorEach,
+                    currency = group.baseCurrency,
+                    note = note
+                )
+            }
+        )
+    }
+
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
@@ -323,6 +353,7 @@ private fun GroupExpensesTab(
     currency: String,
     budgetGroup: com.example.smartsplit.domain.model.Group,
     summary: com.example.smartsplit.domain.model.GroupSummary,
+    poolSummary: PoolSummary,
     currentUserId: String,
     memberNames: Map<String, String>,
     expenses: List<Expense>,
@@ -331,7 +362,9 @@ private fun GroupExpensesTab(
     splitFilter: SplitType?,
     onFilterChange: (SplitType?) -> Unit,
     onDeleteExpense: (Expense) -> Unit,
-    onAddExpense: () -> Unit
+    onAddExpense: () -> Unit,
+    onAddContribution: () -> Unit,
+    onPayFromPool: () -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -343,6 +376,14 @@ private fun GroupExpensesTab(
         }
         item {
             GroupBudgetCard(group = budgetGroup, spentMinor = summary.totalSpentMinor)
+        }
+        item {
+            TripPoolCard(
+                poolSummary = poolSummary,
+                currency = currency,
+                onAddContribution = onAddContribution,
+                onPayFromPool = onPayFromPool
+            )
         }
         item {
             OutlinedTextField(
@@ -402,7 +443,10 @@ private fun GroupBalancesTab(
     onToggleSimplify: (Boolean) -> Unit,
     transfers: List<DebtTransfer>,
     balances: List<com.example.smartsplit.domain.model.BalanceEntry>,
-    onSettleClick: (DebtTransfer) -> Unit
+    contributions: List<PoolContribution>,
+    memberNames: Map<String, String>,
+    onSettleClick: (DebtTransfer) -> Unit,
+    onDeleteContribution: (String) -> Unit
 ) {
     val moneyColors = LocalMoneyColors.current
     LazyColumn(
@@ -521,6 +565,51 @@ private fun GroupBalancesTab(
                 }
             }
         }
+        if (contributions.isNotEmpty()) {
+            item {
+                Text(
+                    stringResource(R.string.trip_pool_contributions_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+            items(contributions, key = { it.id }) { contribution ->
+                val contributorName = memberNames[contribution.userId] ?: contribution.userId
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        ParticipantAvatar(contributorName)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(contributorName, style = MaterialTheme.typography.titleMedium)
+                            if (!contribution.note.isNullOrBlank()) {
+                                Text(
+                                    contribution.note,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Text(
+                            text = MoneyFormatter.format(contribution.amountMinor, contribution.currency),
+                            style = MoneyNumericStyle.copy(fontSize = MaterialTheme.typography.titleMedium.fontSize),
+                            color = moneyColors.positive
+                        )
+                        IconButton(onClick = { onDeleteContribution(contribution.id) }) {
+                            Icon(
+                                Icons.Outlined.DeleteOutline,
+                                contentDescription = stringResource(R.string.cd_delete_contribution),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -633,6 +722,103 @@ private fun SettleUpDialog(
             }
         },
         confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        }
+    )
+}
+
+@Composable
+private fun AddContributionDialog(
+    members: List<GroupMember>,
+    currency: String,
+    onDismiss: () -> Unit,
+    onSave: (contributors: List<GroupMember>, amountMinorEach: Long, note: String?) -> Unit
+) {
+    var allMembersSelected by remember { mutableStateOf(false) }
+    var selectedUserId by remember { mutableStateOf(members.firstOrNull()?.userId.orEmpty()) }
+    var amountText by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
+
+    val amountMinorEach = MoneyFormatter.parseMajorToMinor(amountText) ?: 0L
+    val targetContributors = if (allMembersSelected) members else members.filter { it.userId == selectedUserId }
+    val totalAdded = amountMinorEach * targetContributors.size
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.trip_pool_dialog_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    stringResource(R.string.trip_pool_who_label),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = allMembersSelected,
+                        onClick = { allMembersSelected = true },
+                        label = { Text(stringResource(R.string.trip_pool_all_members)) }
+                    )
+                    members.forEach { member ->
+                        FilterChip(
+                            selected = !allMembersSelected && selectedUserId == member.userId,
+                            onClick = {
+                                allMembersSelected = false
+                                selectedUserId = member.userId
+                            },
+                            label = { Text(member.displayName) }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it.filter { c -> c.isDigit() || c == '.' }.take(10) },
+                    label = {
+                        Text(
+                            if (allMembersSelected) {
+                                "${stringResource(R.string.trip_pool_amount_each_label)} (${MoneyFormatter.symbolFor(currency)})"
+                            } else {
+                                "${stringResource(R.string.trip_pool_amount_label)} (${MoneyFormatter.symbolFor(currency)})"
+                            }
+                        )
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (allMembersSelected && amountMinorEach > 0L && members.isNotEmpty()) {
+                    Text(
+                        text = stringResource(
+                            R.string.trip_pool_total_preview,
+                            MoneyFormatter.format(totalAdded, currency)
+                        ),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text(stringResource(R.string.trip_pool_note_label)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(targetContributors, amountMinorEach, note) },
+                enabled = amountMinorEach > 0L && targetContributors.isNotEmpty()
+            ) {
+                Text(stringResource(R.string.action_save))
+            }
+        },
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.action_cancel))

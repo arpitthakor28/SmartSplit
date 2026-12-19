@@ -16,6 +16,7 @@ import com.example.smartsplit.data.local.entity.ExpenseWithDetails
 import com.example.smartsplit.data.local.entity.FriendEntity
 import com.example.smartsplit.data.local.entity.GroupEntity
 import com.example.smartsplit.data.local.entity.GroupMemberEntity
+import com.example.smartsplit.data.local.entity.PoolContributionEntity
 import com.example.smartsplit.data.local.entity.SettlementEntity
 import com.example.smartsplit.data.local.entity.UserEntity
 import com.example.smartsplit.domain.model.SyncStatus
@@ -187,4 +188,25 @@ interface ActivityDao {
 
     @Query("DELETE FROM activity_logs")
     suspend fun clearLogs()
+}
+
+@Dao
+interface PoolContributionDao {
+    @Query("SELECT * FROM pool_contributions WHERE groupId = :groupId AND isDeleted = 0 ORDER BY dateMillis DESC")
+    fun observeContributions(groupId: String): Flow<List<PoolContributionEntity>>
+
+    @Query("SELECT * FROM pool_contributions WHERE isDeleted = 0 ORDER BY dateMillis DESC")
+    fun observeAllContributions(): Flow<List<PoolContributionEntity>>
+
+    @Query("SELECT * FROM pool_contributions WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): PoolContributionEntity?
+
+    @Query("SELECT COUNT(*) FROM pool_contributions WHERE syncStatus != :synced")
+    fun observePendingCount(synced: SyncStatus = SyncStatus.SYNCED): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(contributions: List<PoolContributionEntity>)
+
+    @Query("UPDATE pool_contributions SET isDeleted = 1, updatedAt = :updatedAt, syncStatus = :syncStatus WHERE id = :id")
+    suspend fun softDelete(id: String, updatedAt: Long, syncStatus: SyncStatus)
 }

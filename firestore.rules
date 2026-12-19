@@ -144,6 +144,22 @@ rules_version = '2';
 //   Optional: reactionEmoji (string|null, <=16),
 //             syncStatus (string enum)
 //
+// Subcollection: groups/{groupId}/poolContributions/{contributionId}
+//   Read: group members.
+//   Create/Update: active group members only; createdBy == uid on create;
+//                  isDeleted == false on create; id/groupId/createdBy immutable.
+//   Delete: denied (soft-delete via isDeleted == true).
+//   Required: id (string, == contributionId, immutable),
+//             groupId (string, == groupId, immutable),
+//             userId (string, 1..128),
+//             amountMinor (int, 1..999999999999),
+//             currency (string, ISO-4217),
+//             dateMillis (int, 0..9999999999999),
+//             createdBy (string, 1..128, immutable),
+//             updatedAt (int, 0..9999999999999), isDeleted (bool)
+//   Optional: note (string|null, <=300),
+//             syncStatus (string enum)
+//
 // ===============================================================
 
 service cloud.firestore {
@@ -482,7 +498,8 @@ service cloud.firestore {
         data.action in [
           'GROUP_CREATED', 'MEMBER_JOINED', 'MEMBER_REMOVED',
           'EXPENSE_ADDED', 'EXPENSE_UPDATED', 'EXPENSE_DELETED',
-          'EXPENSE_RESTORED', 'SETTLEMENT_RECORDED', 'COMMENT_ADDED'
+          'EXPENSE_RESTORED', 'SETTLEMENT_RECORDED', 'COMMENT_ADDED',
+          'POOL_CONTRIBUTION_ADDED', 'POOL_CONTRIBUTION_DELETED'
         ] &&
         isValidString(data.summary, 1, 500) &&
         isValidOptionalString(data, 'previousSnapshotJson', 0, 10000) &&
@@ -506,6 +523,26 @@ service cloud.firestore {
         isValidString(data.body, 1, 2000) &&
         isValidOptionalString(data, 'reactionEmoji', 1, 16) &&
         isValidEpochMillis(data.createdAt) &&
+        isValidEpochMillis(data.updatedAt) &&
+        data.isDeleted is bool &&
+        isValidOptionalSyncStatus(data);
+    }
+
+    function isValidPoolContribution(data, groupId, contributionId) {
+      let required = ['id', 'groupId', 'userId', 'amountMinor', 'currency',
+                      'dateMillis', 'createdBy', 'updatedAt', 'isDeleted'];
+      let allowed = ['id', 'groupId', 'userId', 'amountMinor', 'currency',
+                     'note', 'dateMillis', 'createdBy', 'updatedAt',
+                     'isDeleted', 'syncStatus'];
+      return hasRequiredAndOnlyAllowed(data, required, allowed) &&
+        data.id == contributionId &&
+        data.groupId == groupId &&
+        isValidString(data.userId, 1, 128) &&
+        isValidIntRange(data.amountMinor, 1, 999999999999) &&
+        isValidCurrencyCode(data.currency) &&
+        isValidOptionalString(data, 'note', 0, 300) &&
+        isValidEpochMillis(data.dateMillis) &&
+        isValidString(data.createdBy, 1, 128) &&
         isValidEpochMillis(data.updatedAt) &&
         data.isDeleted is bool &&
         isValidOptionalSyncStatus(data);
@@ -636,6 +673,19 @@ service cloud.firestore {
           request.resource.data.actorUserId == request.auth.uid &&
           request.resource.data.isDeleted == false;
         allow update, delete: if false;
+      }
+
+      // Pre-trip Pool / Kitty Contributions
+      match /poolContributions/{contributionId} {
+        allow read: if isGroupMember(groupId);
+        allow create: if isActiveGroupMember(groupId) &&
+          isValidPoolContribution(request.resource.data, groupId, contributionId) &&
+          request.resource.data.createdBy == request.auth.uid &&
+          request.resource.data.isDeleted == false;
+        allow update: if isActiveGroupMember(groupId) &&
+          isValidPoolContribution(request.resource.data, groupId, contributionId) &&
+          areImmutableFieldsUnchanged(['id', 'groupId', 'createdBy']);
+        allow delete: if false;
       }
     }
 

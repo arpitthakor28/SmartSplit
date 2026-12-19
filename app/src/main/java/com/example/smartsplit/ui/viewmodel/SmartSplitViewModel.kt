@@ -15,6 +15,8 @@ import com.example.smartsplit.domain.model.GroupSummary
 import com.example.smartsplit.domain.model.MemberRole
 import com.example.smartsplit.domain.model.MoneyFormatter
 import com.example.smartsplit.domain.model.PaymentMethod
+import com.example.smartsplit.domain.model.PoolContribution
+import com.example.smartsplit.domain.model.PoolSummary
 import com.example.smartsplit.domain.model.SyncStatus
 import com.example.smartsplit.domain.model.User
 import com.example.smartsplit.domain.repository.SmartSplitRepository
@@ -58,6 +60,7 @@ data class AppUiState(
     val allMembers: List<GroupMember> = emptyList(),
     val allExpenses: List<Expense> = emptyList(),
     val allSettlements: List<com.example.smartsplit.domain.model.Settlement> = emptyList(),
+    val allPoolContributions: List<PoolContribution> = emptyList(),
     val friendCards: List<FriendCardUi> = emptyList(),
     val friends: List<Friend> = emptyList(),
     val activityLogs: List<ActivityLog> = emptyList(),
@@ -71,6 +74,8 @@ data class AppUiState(
     fun expensesFor(groupId: String): List<Expense> = allExpenses.filter { it.groupId == groupId }
     fun settlementsFor(groupId: String): List<com.example.smartsplit.domain.model.Settlement> =
         allSettlements.filter { it.groupId == groupId }
+    fun contributionsFor(groupId: String): List<PoolContribution> =
+        allPoolContributions.filter { it.groupId == groupId }
 }
 
 sealed interface AppEvent {
@@ -110,9 +115,10 @@ class SmartSplitViewModel @Inject constructor(
         combine(
             repository.observeFriends(),
             repository.observeAllActivityLogs(),
-            repository.observePendingSyncCount()
-        ) { friends, logs, pending ->
-            MetaSnapshot(friends, logs, pending)
+            repository.observePendingSyncCount(),
+            repository.observeAllPoolContributions()
+        ) { friends, logs, pending, contributions ->
+            MetaSnapshot(friends, logs, pending, contributions)
         },
         combine(darkThemeOverride, dynamicColorEnabled, simplifyDebts, isBusy) { dark, dyn, simp, busy ->
             PrefsSnapshot(dark, dyn, simp, busy)
@@ -124,7 +130,8 @@ class SmartSplitViewModel @Inject constructor(
             val members = ledger.members.filter { it.groupId == group.id }
             val expenses = ledger.expenses.filter { it.groupId == group.id }
             val settlements = ledger.settlements.filter { it.groupId == group.id }
-            val summary = computeBalancesUseCase.summarize(me.id, members, expenses, settlements)
+            val contributions = meta.contributions.filter { it.groupId == group.id }
+            val summary = computeBalancesUseCase.summarize(me.id, members, expenses, settlements, contributions)
             GroupCardUi(
                 group = group,
                 memberCount = members.count { it.isActive && !it.isDeleted },
@@ -143,7 +150,8 @@ class SmartSplitViewModel @Inject constructor(
                 if (hasMe && hasFriend) {
                     val expenses = ledger.expenses.filter { it.groupId == group.id }
                     val settlements = ledger.settlements.filter { it.groupId == group.id }
-                    val pairwise = simplifyDebtsUseCase.directPairwise(members, expenses, settlements, group.baseCurrency)
+                    val contributions = meta.contributions.filter { it.groupId == group.id }
+                    val pairwise = simplifyDebtsUseCase.directPairwise(members, expenses, settlements, group.baseCurrency, contributions)
                     pairwise.forEach { transfer ->
                         if (transfer.fromUserId == friend.friendUserId && transfer.toUserId == me.id) net += transfer.amountMinor
                         if (transfer.fromUserId == me.id && transfer.toUserId == friend.friendUserId) net -= transfer.amountMinor
@@ -161,6 +169,7 @@ class SmartSplitViewModel @Inject constructor(
             allMembers = ledger.members,
             allExpenses = ledger.expenses,
             allSettlements = ledger.settlements,
+            allPoolContributions = meta.contributions,
             friendCards = friendCards,
             friends = meta.friends,
             activityLogs = meta.logs,
@@ -187,7 +196,8 @@ class SmartSplitViewModel @Inject constructor(
     private data class MetaSnapshot(
         val friends: List<Friend>,
         val logs: List<ActivityLog>,
-        val pending: Int
+        val pending: Int,
+        val contributions: List<PoolContribution>
     )
 
     private data class PrefsSnapshot(
@@ -203,7 +213,16 @@ class SmartSplitViewModel @Inject constructor(
             currentUserId = s.currentUser.id,
             members = s.membersFor(groupId),
             expenses = s.expensesFor(groupId),
-            settlements = s.settlementsFor(groupId)
+            settlements = s.settlementsFor(groupId),
+            contributions = s.contributionsFor(groupId)
+        )
+    }
+
+    fun groupPoolSummary(groupId: String): PoolSummary {
+        val s = uiState.value
+        return computeBalancesUseCase.computePoolSummary(
+            expenses = s.expensesFor(groupId),
+            contributions = s.contributionsFor(groupId)
         )
     }
 
@@ -212,7 +231,8 @@ class SmartSplitViewModel @Inject constructor(
         return computeBalancesUseCase(
             members = s.membersFor(groupId),
             expenses = s.expensesFor(groupId),
-            settlements = s.settlementsFor(groupId)
+            settlements = s.settlementsFor(groupId),
+            contributions = s.contributionsFor(groupId)
         )
     }
 
@@ -225,7 +245,8 @@ class SmartSplitViewModel @Inject constructor(
                 s.membersFor(groupId),
                 s.expensesFor(groupId),
                 s.settlementsFor(groupId),
-                currency
+                currency,
+                s.contributionsFor(groupId)
             )
         }
     }
@@ -508,6 +529,70 @@ class SmartSplitViewModel @Inject constructor(
             } finally {
                 isBusy.value = false
             }
+        }
+    }
+
+    fun addPoolContribution(
+        groupId: String,
+        contributors: List<GroupMember>,
+        amountMinorEach: Long,
+        currency: String,
+        note: String?
+    ) {
+        if (contributors.isEmpty() || amountMinorEach <= 0L || isBusy.value) return
+        val now = System.currentTimeMillis()
+        val me = uiState.value.currentUser
+        val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() }
+        val entries = contributors.map { member ->
+            PoolContribution(
+                id = "pc_${UUID.randomUUID().toString().take(8)}",
+                groupId = groupId,
+                userId = member.userId,
+                amountMinor = amountMinorEach,
+                currency = currency,
+                note = cleanNote,
+                dateMillis = now,
+                createdBy = me.id,
+                updatedAt = now,
+                isDeleted = false,
+                syncStatus = SyncStatus.PENDING_CREATE
+            )
+        }
+        val summaryText = if (contributors.size == 1) {
+            "${contributors.first().displayName} contributed ${MoneyFormatter.format(amountMinorEach, currency)} to Trip Pool"
+        } else {
+            "${contributors.size} members each contributed ${MoneyFormatter.format(amountMinorEach, currency)} to Trip Pool"
+        }
+        val log = ActivityLog(
+            id = UUID.randomUUID().toString(),
+            groupId = groupId,
+            entityId = entries.first().id,
+            actorUserId = me.id,
+            action = ActivityAction.POOL_CONTRIBUTION_ADDED,
+            summary = summaryText,
+            timestampMillis = now,
+            updatedAt = now,
+            syncStatus = SyncStatus.PENDING_CREATE
+        )
+        viewModelScope.launch {
+            isBusy.value = true
+            try {
+                repository.savePoolContributions(entries, log)
+                _events.tryEmit(AppEvent.Toast(summaryText))
+            } finally {
+                isBusy.value = false
+            }
+        }
+    }
+
+    fun deletePoolContribution(contributionId: String) {
+        viewModelScope.launch {
+            repository.softDeletePoolContribution(
+                contributionId = contributionId,
+                actorUserId = uiState.value.currentUser.id,
+                timestampMillis = System.currentTimeMillis()
+            )
+            _events.tryEmit(AppEvent.Toast("Contribution removed"))
         }
     }
 

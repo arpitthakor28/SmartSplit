@@ -12,6 +12,7 @@ import com.example.smartsplit.data.local.entity.ExpenseSplitEntity
 import com.example.smartsplit.data.local.entity.FriendEntity
 import com.example.smartsplit.data.local.entity.GroupEntity
 import com.example.smartsplit.data.local.entity.GroupMemberEntity
+import com.example.smartsplit.data.local.entity.PoolContributionEntity
 import com.example.smartsplit.data.local.entity.SettlementEntity
 import com.example.smartsplit.data.local.entity.UserEntity
 import com.example.smartsplit.domain.model.ActivityAction
@@ -21,6 +22,7 @@ import com.example.smartsplit.domain.model.Expense
 import com.example.smartsplit.domain.model.Friend
 import com.example.smartsplit.domain.model.Group
 import com.example.smartsplit.domain.model.GroupMember
+import com.example.smartsplit.domain.model.PoolContribution
 import com.example.smartsplit.domain.model.Settlement
 import com.example.smartsplit.domain.model.SyncStatus
 import com.example.smartsplit.domain.model.User
@@ -42,6 +44,7 @@ class SmartSplitRepositoryImpl @Inject constructor(
     private val groupDao = database.groupDao()
     private val expenseDao = database.expenseDao()
     private val settlementDao = database.settlementDao()
+    private val poolContributionDao = database.poolContributionDao()
     private val activityDao = database.activityDao()
 
     override fun observeCurrentUser(): Flow<User?> =
@@ -74,6 +77,12 @@ class SmartSplitRepositoryImpl @Inject constructor(
     override fun observeAllSettlements(): Flow<List<Settlement>> =
         settlementDao.observeAllSettlements().map { list -> list.map { it.toDomain() } }
 
+    override fun observePoolContributions(groupId: String): Flow<List<PoolContribution>> =
+        poolContributionDao.observeContributions(groupId).map { list -> list.map { it.toDomain() } }
+
+    override fun observeAllPoolContributions(): Flow<List<PoolContribution>> =
+        poolContributionDao.observeAllContributions().map { list -> list.map { it.toDomain() } }
+
     override fun observeActivityLogs(groupId: String): Flow<List<ActivityLog>> =
         activityDao.observeLogs(groupId).map { list -> list.map { it.toDomain() } }
 
@@ -88,9 +97,10 @@ class SmartSplitRepositoryImpl @Inject constructor(
 
     override fun observePendingSyncCount(): Flow<Int> = combine(
         expenseDao.observePendingExpensesCount(),
-        settlementDao.observePendingSettlementsCount()
-    ) { pendingExpenses, pendingSettlements ->
-        pendingExpenses + pendingSettlements
+        settlementDao.observePendingSettlementsCount(),
+        poolContributionDao.observePendingCount()
+    ) { pendingExpenses, pendingSettlements, pendingPool ->
+        pendingExpenses + pendingSettlements + pendingPool
     }
 
     override suspend fun upsertUser(user: User) {
@@ -200,6 +210,34 @@ class SmartSplitRepositoryImpl @Inject constructor(
         database.withTransaction {
             settlementDao.upsert(SettlementEntity.fromDomain(settlement))
             activityDao.upsertLog(ActivityLogEntity.fromDomain(activityLog))
+        }
+    }
+
+    override suspend fun savePoolContributions(contributions: List<PoolContribution>, activityLog: ActivityLog) {
+        database.withTransaction {
+            poolContributionDao.upsertAll(contributions.map { PoolContributionEntity.fromDomain(it) })
+            activityDao.upsertLog(ActivityLogEntity.fromDomain(activityLog))
+        }
+    }
+
+    override suspend fun softDeletePoolContribution(contributionId: String, actorUserId: String, timestampMillis: Long) {
+        database.withTransaction {
+            val existing = poolContributionDao.getById(contributionId) ?: return@withTransaction
+            poolContributionDao.softDelete(contributionId, timestampMillis, SyncStatus.PENDING_DELETE)
+            activityDao.upsertLog(
+                ActivityLogEntity(
+                    id = UUID.randomUUID().toString(),
+                    groupId = existing.groupId,
+                    entityId = contributionId,
+                    actorUserId = actorUserId,
+                    action = ActivityAction.POOL_CONTRIBUTION_DELETED,
+                    summary = "Removed a trip pool contribution",
+                    previousSnapshotJson = null,
+                    timestampMillis = timestampMillis,
+                    updatedAt = timestampMillis,
+                    syncStatus = SyncStatus.PENDING_CREATE
+                )
+            )
         }
     }
 

@@ -167,6 +167,29 @@
     <string name="clear_data_confirm_body">This permanently removes all local groups, friends, expenses, and settlements on this device.</string>
     <string name="data_cleared_msg">All local data cleared</string>
 
+    <!-- Trip Pool / Pre-trip Contributions -->
+    <string name="trip_pool_title">Trip Pool (Kitty)</string>
+    <string name="trip_pool_remaining">Remaining in pool</string>
+    <string name="trip_pool_overdrawn">Overdrawn by %1$s</string>
+    <string name="trip_pool_contributed">Contributed</string>
+    <string name="trip_pool_spent">Spent from pool</string>
+    <string name="trip_pool_add_cta">Add Contribution</string>
+    <string name="trip_pool_spend_cta">Pay from Pool</string>
+    <string name="trip_pool_dialog_title">Add Trip Contribution</string>
+    <string name="trip_pool_who_label">Who contributed?</string>
+    <string name="trip_pool_all_members">All Members (each)</string>
+    <string name="trip_pool_amount_label">Amount</string>
+    <string name="trip_pool_amount_each_label">Amount per member</string>
+    <string name="trip_pool_note_label">Note (optional)</string>
+    <string name="trip_pool_total_preview">Total added to pool: %1$s</string>
+    <string name="trip_pool_contributions_title">Pool contributions</string>
+    <string name="trip_pool_empty">No contributions yet. Collect money before the trip starts to track a shared kitty.</string>
+    <string name="paid_by_trip_pool">Paid by Trip Pool</string>
+    <string name="paid_by_trip_pool_badge">Trip Pool</string>
+    <string name="trip_pool_use_button">Use Trip Pool (%1$s left)</string>
+    <string name="trip_pool_insufficient_warn">Pool has %1$s left — this expense exceeds it by %2$s.</string>
+    <string name="cd_delete_contribution">Remove contribution</string>
+
     <!-- Accessibility -->
     <string name="cd_toggle_theme">Toggle dark mode</string>
     <string name="cd_sync_status">Sync status</string>

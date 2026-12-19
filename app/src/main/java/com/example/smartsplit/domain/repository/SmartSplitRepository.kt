@@ -6,6 +6,7 @@ import com.example.smartsplit.domain.model.Expense
 import com.example.smartsplit.domain.model.Friend
 import com.example.smartsplit.domain.model.Group
 import com.example.smartsplit.domain.model.GroupMember
+import com.example.smartsplit.domain.model.PoolContribution
 import com.example.smartsplit.domain.model.Settlement
 import com.example.smartsplit.domain.model.User
 import kotlinx.coroutines.flow.Flow
@@ -21,6 +22,8 @@ interface SmartSplitRepository {
     fun observeExpense(expenseId: String): Flow<Expense?>
     fun observeSettlements(groupId: String): Flow<List<Settlement>>
     fun observeAllSettlements(): Flow<List<Settlement>>
+    fun observePoolContributions(groupId: String): Flow<List<PoolContribution>>
+    fun observeAllPoolContributions(): Flow<List<PoolContribution>>
     fun observeActivityLogs(groupId: String): Flow<List<ActivityLog>>
     fun observeAllActivityLogs(): Flow<List<ActivityLog>>
     fun observeComments(expenseId: String): Flow<List<Comment>>
@@ -38,6 +41,8 @@ interface SmartSplitRepository {
     suspend fun softDeleteExpense(expenseId: String, actorUserId: String, timestampMillis: Long)
     suspend fun restoreExpense(expenseId: String, actorUserId: String, timestampMillis: Long)
     suspend fun saveSettlement(settlement: Settlement, activityLog: ActivityLog)
+    suspend fun savePoolContributions(contributions: List<PoolContribution>, activityLog: ActivityLog)
+    suspend fun softDeletePoolContribution(contributionId: String, actorUserId: String, timestampMillis: Long)
     suspend fun addComment(comment: Comment)
     suspend fun clearAllLocalData()
 }

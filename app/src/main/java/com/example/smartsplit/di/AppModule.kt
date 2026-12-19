@@ -25,8 +25,8 @@ object DatabaseModule {
             SmartSplitDatabase::class.java,
             SmartSplitDatabase.DATABASE_NAME
         )
+            .addMigrations(SmartSplitDatabase.MIGRATION_1_2)
             // No allowMainThreadQueries() and no fallbackToDestructiveMigration().
-            // Schema migrations will be registered explicitly via .addMigrations(...) as version bumps.
             .build()
 }
 

@@ -18,11 +18,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -57,6 +59,7 @@ import com.example.smartsplit.domain.model.ExpenseCategory
 import com.example.smartsplit.domain.model.ExpensePayer
 import com.example.smartsplit.domain.model.MoneyFormatter
 import com.example.smartsplit.domain.model.SplitType
+import com.example.smartsplit.domain.model.TRIP_POOL_USER_ID
 import com.example.smartsplit.domain.split.LineItemInput
 import com.example.smartsplit.domain.split.SplitInput
 import com.example.smartsplit.domain.usecase.AddExpenseUseCase
@@ -81,6 +84,7 @@ private data class EditableItem(
 @Composable
 fun AddExpenseScreen(
     groupId: String,
+    initialPayFromPool: Boolean = false,
     state: AppUiState,
     viewModel: SmartSplitViewModel,
     onBack: () -> Unit,
@@ -93,6 +97,7 @@ fun AddExpenseScreen(
     }
     val activeMembers = state.membersFor(groupId).filter { it.isActive && !it.isDeleted }
     val memberNames = activeMembers.associate { it.userId to it.displayName }
+    val poolSummary = viewModel.groupPoolSummary(groupId)
     val moneyColors = LocalMoneyColors.current
 
     var title by remember { mutableStateOf("") }
@@ -100,6 +105,7 @@ fun AddExpenseScreen(
     var notes by remember { mutableStateOf("") }
     var category by remember { mutableStateOf(ExpenseCategory.FOOD) }
     var splitType by remember { mutableStateOf(SplitType.EQUAL) }
+    var payFromPool by remember { mutableStateOf(initialPayFromPool) }
     var multiPayer by remember { mutableStateOf(false) }
     var singlePayerId by remember {
         mutableStateOf(
@@ -154,15 +160,17 @@ fun AddExpenseScreen(
         MoneyFormatter.parseMajorToMinor(amountText) ?: 0L
     }
 
-    val payers = if (multiPayer) {
-        activeMembers.mapNotNull { member ->
+    val payers = when {
+        payFromPool -> listOf(ExpensePayer(userId = TRIP_POOL_USER_ID, paidMinor = effectiveTotalMinor))
+        multiPayer -> activeMembers.mapNotNull { member ->
             val paid = MoneyFormatter.parseMajorToMinor(payerInputs[member.userId].orEmpty()) ?: 0L
             if (paid > 0L) ExpensePayer(userId = member.userId, paidMinor = paid) else null
         }
-    } else {
-        if (singlePayerId.isNotEmpty() && effectiveTotalMinor >= 0L) {
-            listOf(ExpensePayer(userId = singlePayerId, paidMinor = effectiveTotalMinor))
-        } else emptyList()
+        else -> {
+            if (singlePayerId.isNotEmpty() && effectiveTotalMinor >= 0L) {
+                listOf(ExpensePayer(userId = singlePayerId, paidMinor = effectiveTotalMinor))
+            } else emptyList()
+        }
     }
 
     val payerRemainingMinor = effectiveTotalMinor - payers.sumOf { it.paidMinor }
@@ -295,10 +303,70 @@ fun AddExpenseScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Switch(checked = multiPayer, onCheckedChange = { multiPayer = it })
+                            Switch(
+                                checked = multiPayer,
+                                onCheckedChange = {
+                                    multiPayer = it
+                                    if (it) payFromPool = false
+                                }
+                            )
                         }
 
-                        if (!multiPayer) {
+                        // Dedicated "Pay from Trip Pool" button
+                        FilterChip(
+                            selected = payFromPool,
+                            onClick = {
+                                payFromPool = !payFromPool
+                                if (payFromPool) multiPayer = false
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Outlined.AccountBalanceWallet,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    stringResource(
+                                        R.string.trip_pool_use_button,
+                                        MoneyFormatter.format(poolSummary.remainingMinor, group.baseCurrency)
+                                    )
+                                )
+                            }
+                        )
+
+                        if (payFromPool) {
+                            if (effectiveTotalMinor > poolSummary.remainingMinor) {
+                                Surface(
+                                    shape = MaterialTheme.shapes.small,
+                                    color = moneyColors.negativeContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.WarningAmber,
+                                            contentDescription = null,
+                                            tint = moneyColors.negative,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = stringResource(
+                                                R.string.trip_pool_insufficient_warn,
+                                                MoneyFormatter.format(poolSummary.remainingMinor, group.baseCurrency),
+                                                MoneyFormatter.format(effectiveTotalMinor - poolSummary.remainingMinor, group.baseCurrency)
+                                            ),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = moneyColors.negative
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (!multiPayer) {
                             Row(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)

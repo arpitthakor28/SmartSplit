@@ -2,6 +2,32 @@ package com.example.smartsplit.domain.model
 
 import java.math.BigDecimal
 
+/**
+ * Reserved payer ID representing the shared pre-trip pool ("kitty") funded by member contributions.
+ */
+const val TRIP_POOL_USER_ID = "__trip_pool__"
+
+data class PoolContribution(
+    val id: String,
+    val groupId: String,
+    val userId: String,
+    val amountMinor: Long,
+    val currency: String = "INR",
+    val note: String? = null,
+    val dateMillis: Long = System.currentTimeMillis(),
+    val createdBy: String = userId,
+    val updatedAt: Long = System.currentTimeMillis(),
+    val isDeleted: Boolean = false,
+    val syncStatus: SyncStatus = SyncStatus.PENDING_CREATE
+)
+
+data class PoolSummary(
+    val totalContributedMinor: Long,
+    val totalSpentFromPoolMinor: Long,
+    val remainingMinor: Long,
+    val contributionCount: Int
+)
+
 data class User(
     val id: String,
     val name: String,

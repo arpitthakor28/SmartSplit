@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -32,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -56,8 +59,10 @@ import com.example.smartsplit.domain.model.Friend
 import com.example.smartsplit.domain.model.Group
 import com.example.smartsplit.domain.model.GroupSummary
 import com.example.smartsplit.domain.model.MoneyFormatter
+import com.example.smartsplit.domain.model.PoolSummary
 import com.example.smartsplit.domain.model.SplitType
 import com.example.smartsplit.domain.model.SyncStatus
+import com.example.smartsplit.domain.model.TRIP_POOL_USER_ID
 import com.example.smartsplit.ui.theme.LocalMoneyColors
 import com.example.smartsplit.ui.theme.MoneyNumericStyle
 import java.text.SimpleDateFormat
@@ -256,6 +261,122 @@ fun GroupListCard(
 }
 
 @Composable
+fun TripPoolCard(
+    poolSummary: PoolSummary,
+    currency: String,
+    onAddContribution: () -> Unit,
+    onPayFromPool: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val moneyColors = LocalMoneyColors.current
+    val isOverdrawn = poolSummary.remainingMinor < 0L
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(MaterialTheme.shapes.small)
+                        .background(MaterialTheme.colorScheme.secondaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Outlined.AccountBalanceWallet,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.trip_pool_title),
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = if (isOverdrawn) {
+                            stringResource(
+                                R.string.trip_pool_overdrawn,
+                                MoneyFormatter.format(-poolSummary.remainingMinor, currency)
+                            )
+                        } else {
+                            stringResource(R.string.trip_pool_remaining)
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (isOverdrawn) moneyColors.negative else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    text = MoneyFormatter.format(poolSummary.remainingMinor, currency),
+                    style = MoneyNumericStyle.copy(
+                        fontSize = MaterialTheme.typography.titleLarge.fontSize,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = when {
+                        isOverdrawn -> moneyColors.negative
+                        poolSummary.remainingMinor > 0L -> moneyColors.positive
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+
+            if (poolSummary.contributionCount > 0 || poolSummary.totalSpentFromPoolMinor > 0L) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "${stringResource(R.string.trip_pool_contributed)}: ${MoneyFormatter.format(poolSummary.totalContributedMinor, currency)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "${stringResource(R.string.trip_pool_spent)}: ${MoneyFormatter.format(poolSummary.totalSpentFromPoolMinor, currency)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                Text(
+                    text = stringResource(R.string.trip_pool_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onAddContribution,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(stringResource(R.string.trip_pool_add_cta), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                OutlinedButton(
+                    onClick = onPayFromPool,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(stringResource(R.string.trip_pool_spend_cta), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun GroupBudgetCard(
     group: Group,
     spentMinor: Long,
@@ -342,12 +463,14 @@ fun ExpenseRowCard(
     val yourOwed = expense.splits.filter { it.userId == currentUserId }.sumOf { it.owedMinor }
     val yourImpact = yourPaid - yourOwed
     val dateText = SimpleDateFormat("dd MMM", Locale.getDefault()).format(Date(expense.dateMillis))
+    val tripPoolLabel = stringResource(R.string.paid_by_trip_pool_badge)
     val payerLabel = when {
         expense.payers.size > 1 -> stringResource(R.string.paid_by_multiple, expense.payers.size)
-        expense.payers.size == 1 -> stringResource(
-            R.string.paid_by_format,
-            memberNames[expense.payers.first().userId] ?: expense.payers.first().userId
-        )
+        expense.payers.size == 1 -> {
+            val payerId = expense.payers.first().userId
+            val displayPayer = if (payerId == TRIP_POOL_USER_ID) tripPoolLabel else (memberNames[payerId] ?: payerId)
+            stringResource(R.string.paid_by_format, displayPayer)
+        }
         else -> ""
     }
 

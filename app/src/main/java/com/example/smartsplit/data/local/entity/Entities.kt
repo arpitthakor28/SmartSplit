@@ -17,6 +17,7 @@ import com.example.smartsplit.domain.model.Group
 import com.example.smartsplit.domain.model.GroupMember
 import com.example.smartsplit.domain.model.MemberRole
 import com.example.smartsplit.domain.model.PaymentMethod
+import com.example.smartsplit.domain.model.PoolContribution
 import com.example.smartsplit.domain.model.Settlement
 import com.example.smartsplit.domain.model.SplitType
 import com.example.smartsplit.domain.model.SyncStatus
@@ -413,6 +414,44 @@ data class CommentEntity(
         fun fromDomain(c: Comment) = CommentEntity(
             c.id, c.groupId, c.expenseId, c.authorUserId, c.body, c.reactionEmoji,
             c.createdAt, c.updatedAt, c.isDeleted, c.syncStatus
+        )
+    }
+}
+
+@Entity(
+    tableName = "pool_contributions",
+    foreignKeys = [
+        ForeignKey(
+            entity = GroupEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["groupId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("groupId"), Index("userId"), Index("syncStatus")]
+)
+data class PoolContributionEntity(
+    @PrimaryKey val id: String,
+    val groupId: String,
+    val userId: String,
+    val amountMinor: Long,
+    val currency: String,
+    val note: String?,
+    val dateMillis: Long,
+    val createdBy: String,
+    val updatedAt: Long,
+    val isDeleted: Boolean = false,
+    val syncStatus: SyncStatus = SyncStatus.PENDING_CREATE
+) {
+    fun toDomain() = PoolContribution(
+        id, groupId, userId, amountMinor, currency, note, dateMillis,
+        createdBy, updatedAt, isDeleted, syncStatus
+    )
+
+    companion object {
+        fun fromDomain(p: PoolContribution) = PoolContributionEntity(
+            p.id, p.groupId, p.userId, p.amountMinor, p.currency, p.note, p.dateMillis,
+            p.createdBy, p.updatedAt, p.isDeleted, p.syncStatus
         )
     }
 }

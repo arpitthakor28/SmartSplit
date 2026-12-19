@@ -13,8 +13,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Undo
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -101,7 +101,7 @@ fun ActivityScreen(
                             if (log.action == ActivityAction.EXPENSE_DELETED) {
                                 Spacer(modifier = Modifier.width(8.dp))
                                 TextButton(onClick = { onUndoDeleteExpense(log.entityId) }) {
-                                    Icon(Icons.Outlined.Undo, contentDescription = null)
+                                    Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = null)
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(stringResource(R.string.action_undo))
                                 }

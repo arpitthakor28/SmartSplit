@@ -5,7 +5,9 @@ import com.example.smartsplit.domain.model.DebtTransfer
 import com.example.smartsplit.domain.model.Expense
 import com.example.smartsplit.domain.model.GroupMember
 import com.example.smartsplit.domain.model.MoneyFormatter
+import com.example.smartsplit.domain.model.PoolContribution
 import com.example.smartsplit.domain.model.Settlement
+import com.example.smartsplit.domain.model.TRIP_POOL_USER_ID
 import com.example.smartsplit.domain.split.SplitDistributor
 import javax.inject.Inject
 
@@ -68,9 +70,10 @@ class SimplifyDebtsUseCase @Inject constructor() {
         members: List<GroupMember>,
         expenses: List<Expense>,
         settlements: List<Settlement>,
-        currency: String = "INR"
+        currency: String = "INR",
+        contributions: List<PoolContribution> = emptyList()
     ): List<DebtTransfer> {
-        val names = members.associate { it.userId to it.displayName }
+        val names = members.associate { it.userId to it.displayName } + (TRIP_POOL_USER_ID to "Trip Pool")
         // Pair key is ordered (a, b) with a < b; positive means a owes b.
         val pairNet = mutableMapOf<Pair<String, String>, Long>()
 
@@ -79,6 +82,11 @@ class SimplifyDebtsUseCase @Inject constructor() {
             val key = if (debtor < creditor) debtor to creditor else creditor to debtor
             val delta = if (debtor < creditor) amountMinor else -amountMinor
             pairNet[key] = (pairNet[key] ?: 0L) + delta
+        }
+
+        // Trip Pool owes each contributor their contribution until spent or refunded.
+        contributions.filter { !it.isDeleted }.forEach { c ->
+            addDebt(debtor = TRIP_POOL_USER_ID, creditor = c.userId, amountMinor = c.amountMinor)
         }
 
         expenses.filter { !it.isDeleted }.forEach { expense ->

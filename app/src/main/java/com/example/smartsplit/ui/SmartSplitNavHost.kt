@@ -160,18 +160,26 @@ fun SmartSplitAppRoot(
                     state = state,
                     viewModel = viewModel,
                     onBack = { navController.popBackStack() },
-                    onAddExpense = { id -> navController.navigate("addExpense/$id") },
+                    onAddExpense = { id, fromPool -> navController.navigate("addExpense/$id?fromPool=$fromPool") },
                     onGroupDeleted = { navController.popBackStack() },
                     onMessage = viewModel::emitToast
                 )
             }
             composable(
-                route = "addExpense/{groupId}",
-                arguments = listOf(navArgument("groupId") { type = NavType.StringType })
+                route = "addExpense/{groupId}?fromPool={fromPool}",
+                arguments = listOf(
+                    navArgument("groupId") { type = NavType.StringType },
+                    navArgument("fromPool") {
+                        type = NavType.BoolType
+                        defaultValue = false
+                    }
+                )
             ) { entry ->
                 val groupId = entry.arguments?.getString("groupId") ?: return@composable
+                val fromPool = entry.arguments?.getBoolean("fromPool") ?: false
                 AddExpenseScreen(
                     groupId = groupId,
+                    initialPayFromPool = fromPool,
                     state = state,
                     viewModel = viewModel,
                     onBack = { navController.popBackStack() },

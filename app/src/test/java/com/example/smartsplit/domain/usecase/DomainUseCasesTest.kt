@@ -8,9 +8,11 @@ import com.example.smartsplit.domain.model.ExpensePayer
 import com.example.smartsplit.domain.model.ExpenseSplit
 import com.example.smartsplit.domain.model.GroupMember
 import com.example.smartsplit.domain.model.PaymentMethod
+import com.example.smartsplit.domain.model.PoolContribution
 import com.example.smartsplit.domain.model.Settlement
 import com.example.smartsplit.domain.model.SplitType
 import com.example.smartsplit.domain.model.SplitValidationError
+import com.example.smartsplit.domain.model.TRIP_POOL_USER_ID
 import com.example.smartsplit.domain.repository.SmartSplitRepository
 import com.example.smartsplit.domain.split.SplitEngine
 import com.example.smartsplit.domain.split.SplitInput
@@ -174,6 +176,73 @@ class DomainUseCasesTest {
         )
         assertTrue(result is AppResult.Failure)
         coVerify(exactly = 0) { repo.saveSettlement(any(), any()) }
+    }
+
+    @Test
+    fun tripPool_contributionsAndPoolExpense_conservesZeroSumAndShowsRefund() {
+        val compute = ComputeBalancesUseCase()
+        val simplify = SimplifyDebtsUseCase()
+
+        val contributions = listOf(
+            PoolContribution("pc1", "g1", "u_a", 200_000L, "INR"), // ₹2,000
+            PoolContribution("pc2", "g1", "u_b", 200_000L, "INR"), // ₹2,000
+            PoolContribution("pc_deleted", "g1", "u_c", 99_999L, "INR", isDeleted = true)
+        )
+        val expenses = listOf(
+            Expense(
+                id = "e_pool", groupId = "g1", title = "Fuel & Snacks", amountMinor = 300_000L,
+                dateMillis = 1L, createdBy = "u_a",
+                payers = listOf(ExpensePayer("e_pool", TRIP_POOL_USER_ID, 300_000L)),
+                splits = listOf(
+                    ExpenseSplit("e_pool", "u_a", 150_000L),
+                    ExpenseSplit("e_pool", "u_b", 150_000L)
+                )
+            )
+        )
+
+        val pool = compute.computePoolSummary(expenses, contributions)
+        assertEquals(400_000L, pool.totalContributedMinor)
+        assertEquals(300_000L, pool.totalSpentFromPoolMinor)
+        assertEquals(100_000L, pool.remainingMinor)
+        assertEquals(2, pool.contributionCount)
+
+        val balances = compute(members, expenses, emptyList(), contributions)
+        assertEquals(0L, balances.sumOf { it.netBalanceMinor })
+        assertEquals(50_000L, balances.first { it.userId == "u_a" }.netBalanceMinor)
+        assertEquals(50_000L, balances.first { it.userId == "u_b" }.netBalanceMinor)
+        assertEquals(-100_000L, balances.first { it.userId == TRIP_POOL_USER_ID }.netBalanceMinor)
+
+        val refunds = simplify(balances)
+        assertEquals(2, refunds.size)
+        assertTrue(refunds.all { it.fromUserId == TRIP_POOL_USER_ID && it.amountMinor == 50_000L })
+    }
+
+    @Test
+    fun tripPool_overspent_showsMembersOwingPool() {
+        val compute = ComputeBalancesUseCase()
+        val contributions = listOf(
+            PoolContribution("pc1", "g1", "u_a", 100_000L, "INR")
+        )
+        val expenses = listOf(
+            Expense(
+                id = "e_over", groupId = "g1", title = "Villa", amountMinor = 150_000L,
+                dateMillis = 1L, createdBy = "u_a",
+                payers = listOf(ExpensePayer("e_over", TRIP_POOL_USER_ID, 150_000L)),
+                splits = listOf(
+                    ExpenseSplit("e_over", "u_a", 75_000L),
+                    ExpenseSplit("e_over", "u_b", 75_000L)
+                )
+            )
+        )
+
+        val pool = compute.computePoolSummary(expenses, contributions)
+        assertEquals(-50_000L, pool.remainingMinor)
+
+        val balances = compute(members, expenses, emptyList(), contributions)
+        assertEquals(0L, balances.sumOf { it.netBalanceMinor })
+        assertEquals(25_000L, balances.first { it.userId == "u_a" }.netBalanceMinor)
+        assertEquals(-75_000L, balances.first { it.userId == "u_b" }.netBalanceMinor)
+        assertEquals(50_000L, balances.first { it.userId == TRIP_POOL_USER_ID }.netBalanceMinor)
     }
 
     @Test

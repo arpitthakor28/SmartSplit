@@ -3,11 +3,12 @@
 A native Android expense-splitting app built with **Kotlin**, **Jetpack Compose (Material 3)**, **Hilt**, **Room** (offline-first), and **Clean Architecture** (`data` / `domain` / `ui`).
 
 ## Download APK
-- **Latest Debug APK (`v2.0`)**: [Download `SmartSplit-v2.0-debug.apk`](https://github.com/arpitthakor28/SmartSplit/raw/main/releases/SmartSplit-v2.0-debug.apk) (16.9 MB, Android 7.0+ / API 24+)
-- **File on GitHub**: [`releases/SmartSplit-v2.0-debug.apk`](releases/SmartSplit-v2.0-debug.apk)
+- **Latest Debug APK (`v2.1`)**: [Download `SmartSplit-v2.1-debug.apk`](https://github.com/arpitthakor28/SmartSplit/raw/main/releases/SmartSplit-v2.1-debug.apk) (17.1 MB, Android 7.0+ / API 24+)
+- **File on GitHub**: [`releases/SmartSplit-v2.1-debug.apk`](releases/SmartSplit-v2.1-debug.apk)
 
 ## Features
 - **Groups & Trips**: Create trips with base currency, optional budget (progress bar + overspend warning), shareable invite code / deep link (`smartsplit://join/<code>`), admin/member roles, and member management.
+- **Trip Pool (Pre-trip Contributions)**: Collect money into a shared trip kitty before the trip starts (per member or equally from all members), record expenses with the dedicated **Pay from Pool / Use Trip Pool** button (with live remaining & overdrawn warnings), track contribution history, and automatically see leftover refunds or shortfalls in Balances.
 - **Friends**: Add friends manually (name, phone, email, UPI ID) or import directly from device contacts (`READ_CONTACTS` runtime permission). Live net balance computed across all shared groups.
 - **Add Expense**: Single or **multiple payers**, category, currency, notes, and **5 practical, fully editable split strategies**:
   - **Equal** — split evenly with deterministic paise rounding.
