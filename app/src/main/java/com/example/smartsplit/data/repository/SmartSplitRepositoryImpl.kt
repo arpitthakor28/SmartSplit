@@ -244,6 +244,46 @@ class SmartSplitRepositoryImpl @Inject constructor(
         }
     }
 
+    override suspend fun mergeGroupSyncSnapshot(
+        group: Group,
+        members: List<GroupMember>,
+        expenses: List<Expense>,
+        settlements: List<Settlement>,
+        contributions: List<PoolContribution>,
+        activityLog: ActivityLog
+    ): Int {
+        var mergedCount = 0
+        database.withTransaction {
+            groupDao.upsertGroupWithMembers(
+                GroupEntity.fromDomain(group),
+                members.map { GroupMemberEntity.fromDomain(it) }
+            )
+            expenses.forEach { expense ->
+                val local = expenseDao.getExpenseById(expense.id)
+                if (local == null || expense.updatedAt >= local.updatedAt) {
+                    upsertExpenseGraph(expense)
+                    mergedCount++
+                }
+            }
+            settlements.forEach { settlement ->
+                val local = settlementDao.getById(settlement.id)
+                if (local == null || settlement.updatedAt >= local.updatedAt) {
+                    settlementDao.upsert(SettlementEntity.fromDomain(settlement))
+                    mergedCount++
+                }
+            }
+            contributions.forEach { contribution ->
+                val local = poolContributionDao.getById(contribution.id)
+                if (local == null || contribution.updatedAt >= local.updatedAt) {
+                    poolContributionDao.upsertAll(listOf(PoolContributionEntity.fromDomain(contribution)))
+                    mergedCount++
+                }
+            }
+            activityDao.upsertLog(ActivityLogEntity.fromDomain(activityLog))
+        }
+        return mergedCount
+    }
+
     override suspend fun addComment(comment: Comment) {
         activityDao.upsertComment(CommentEntity.fromDomain(comment))
     }

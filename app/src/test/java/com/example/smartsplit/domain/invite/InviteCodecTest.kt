@@ -1,8 +1,14 @@
 package com.example.smartsplit.domain.invite
 
+import com.example.smartsplit.domain.model.Expense
+import com.example.smartsplit.domain.model.ExpenseCategory
+import com.example.smartsplit.domain.model.ExpensePayer
+import com.example.smartsplit.domain.model.ExpenseSplit
 import com.example.smartsplit.domain.model.Group
 import com.example.smartsplit.domain.model.GroupMember
 import com.example.smartsplit.domain.model.MemberRole
+import com.example.smartsplit.domain.model.PoolContribution
+import com.example.smartsplit.domain.model.SplitType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -58,6 +64,38 @@ class InviteCodecTest {
 
         val fromLink = InviteCodec.parse("smartsplit://join/goa26x")
         assertEquals(ParsedInvite.CodeOnly("GOA26X"), fromLink)
+    }
+
+    @Test
+    fun syncEncodeAndDecode_preservesExpensesAndContributions() {
+        val expense = Expense(
+            id = "e_tea",
+            groupId = "g_goa123",
+            title = "Tea & Snacks",
+            amountMinor = 50_000L,
+            currency = "INR",
+            dateMillis = 123456L,
+            category = ExpenseCategory.FOOD,
+            splitType = SplitType.EQUAL,
+            createdBy = "u_harsh",
+            updatedAt = 123999L,
+            payers = listOf(ExpensePayer("e_tea", "u_harsh", 50_000L)),
+            splits = listOf(
+                ExpenseSplit("e_tea", "local_me", 25_000L),
+                ExpenseSplit("e_tea", "u_harsh", 25_000L)
+            )
+        )
+        val contribution = PoolContribution("pc_1", "g_goa123", "local_me", 100_000L, "INR", "Start kitty")
+
+        val msg = InviteCodec.buildSyncMessage(sampleGroup, sampleMembers, listOf(expense), emptyList(), listOf(contribution))
+        val parsed = InviteCodec.parse(msg)
+        assertTrue(parsed is ParsedInvite.FullSync)
+        val sync = (parsed as ParsedInvite.FullSync).payload
+        assertEquals(1, sync.expenses.size)
+        assertEquals("Tea & Snacks", sync.expenses.first().title)
+        assertEquals(50_000L, sync.expenses.first().amountMinor)
+        assertEquals(1, sync.contributions.size)
+        assertEquals(100_000L, sync.contributions.first().amountMinor)
     }
 
     @Test

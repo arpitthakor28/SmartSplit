@@ -390,6 +390,20 @@ fun GroupDetailScreen(
                             Text(stringResource(R.string.share_whatsapp_cta))
                         }
                     }
+                    Button(
+                        onClick = {
+                            val syncMsg = viewModel.buildSyncShareMessage(groupId) ?: return@Button
+                            showShareInvite = false
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, syncMsg)
+                            }
+                            context.startActivity(Intent.createChooser(intent, group.name))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.share_sync_cta))
+                    }
                 }
             },
             confirmButton = {},

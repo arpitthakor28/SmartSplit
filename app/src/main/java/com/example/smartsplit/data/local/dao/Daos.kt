@@ -168,6 +168,9 @@ interface SettlementDao {
     @Query("SELECT COUNT(*) FROM settlements WHERE syncStatus != :synced")
     fun observePendingSettlementsCount(synced: SyncStatus = SyncStatus.SYNCED): Flow<Int>
 
+    @Query("SELECT * FROM settlements WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): SettlementEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(settlement: SettlementEntity)
 }

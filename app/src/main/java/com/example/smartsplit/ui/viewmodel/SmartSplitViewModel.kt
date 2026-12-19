@@ -314,6 +314,18 @@ class SmartSplitViewModel @Inject constructor(
     fun buildInviteShareMessage(group: Group, members: List<GroupMember>): String =
         InviteCodec.buildShareMessage(group, members)
 
+    fun buildSyncShareMessage(groupId: String): String? {
+        val s = uiState.value
+        val group = s.groups.firstOrNull { it.id == groupId } ?: return null
+        return InviteCodec.buildSyncMessage(
+            group = group,
+            members = s.membersFor(groupId),
+            expenses = s.expensesFor(groupId),
+            settlements = s.settlementsFor(groupId),
+            contributions = s.contributionsFor(groupId)
+        )
+    }
+
     fun buildInviteToken(group: Group, members: List<GroupMember>): String =
         InviteCodec.encode(group, members)
 
@@ -323,11 +335,126 @@ class SmartSplitViewModel @Inject constructor(
             when (parsed) {
                 is ParsedInvite.Invalid -> {
                     _events.tryEmit(
-                        AppEvent.Toast("Invalid invite. Paste the full invite message or SS1- code from your friend.")
+                        AppEvent.Toast("Invalid invite. Paste the full invite or sync message from your friend.")
                     )
                 }
                 is ParsedInvite.CodeOnly -> {
                     joinExistingLocalGroupByCode(parsed.inviteCode)
+                }
+                is ParsedInvite.FullSync -> {
+                    val sync = parsed.payload
+                    val header = sync.invite
+                    val me = uiState.value.currentUser
+                    val existing = repository.findGroupByInviteCode(header.inviteCode)
+                    val targetGroupId = existing?.id ?: header.groupId
+                    val now = System.currentTimeMillis()
+
+                    // Map remote members safely; keep existing local IDs intact so balances stay linked.
+                    val existingMembers = existing?.let { uiState.value.membersFor(it.id) }.orEmpty()
+                    val nameToExistingId = existingMembers.associate { it.displayName.lowercase() to it.userId }
+                    val idRemap = mutableMapOf<String, String>()
+                    val mergedMembers = existingMembers.associateBy { it.userId }.toMutableMap()
+
+                    header.members.forEachIndexed { idx, remote ->
+                        val matchedLocalId = nameToExistingId[remote.displayName.lowercase()]
+                        val resolvedId = when {
+                            matchedLocalId != null -> matchedLocalId
+                            remote.userId == me.id -> "peer_${targetGroupId.take(6)}_$idx"
+                            else -> remote.userId
+                        }
+                        idRemap[remote.userId] = resolvedId
+                        if (resolvedId !in mergedMembers) {
+                            mergedMembers[resolvedId] = GroupMember(
+                                groupId = targetGroupId,
+                                userId = resolvedId,
+                                displayName = remote.displayName,
+                                role = remote.role,
+                                upiId = remote.upiId,
+                                isActive = true,
+                                joinedAt = now,
+                                updatedAt = now,
+                                syncStatus = SyncStatus.PENDING_CREATE
+                            )
+                        }
+                    }
+
+                    if (mergedMembers.none { it.key == me.id }) {
+                        mergedMembers[me.id] = GroupMember(
+                            groupId = targetGroupId,
+                            userId = me.id,
+                            displayName = me.name,
+                            role = MemberRole.MEMBER,
+                            upiId = me.upiId,
+                            isActive = true,
+                            joinedAt = now,
+                            updatedAt = now,
+                            syncStatus = SyncStatus.PENDING_CREATE
+                        )
+                    }
+
+                    fun mapUid(uid: String): String =
+                        if (uid == com.example.smartsplit.domain.model.TRIP_POOL_USER_ID) uid
+                        else idRemap[uid] ?: uid
+
+                    val remappedExpenses = sync.expenses.map { e ->
+                        e.copy(
+                            groupId = targetGroupId,
+                            createdBy = mapUid(e.createdBy),
+                            payers = e.payers.map { it.copy(userId = mapUid(it.userId)) },
+                            splits = e.splits.map { it.copy(userId = mapUid(it.userId)) },
+                            items = e.items.map { it.copy(assigneeUserIds = it.assigneeUserIds.map(::mapUid)) }
+                        )
+                    }
+                    val remappedSettlements = sync.settlements.map { s ->
+                        s.copy(
+                            groupId = targetGroupId,
+                            fromUserId = mapUid(s.fromUserId),
+                            toUserId = mapUid(s.toUserId),
+                            createdBy = mapUid(s.createdBy)
+                        )
+                    }
+                    val remappedContributions = sync.contributions.map { pc ->
+                        pc.copy(
+                            groupId = targetGroupId,
+                            userId = mapUid(pc.userId),
+                            createdBy = mapUid(pc.createdBy)
+                        )
+                    }
+
+                    val group = existing ?: Group(
+                        id = targetGroupId,
+                        name = header.groupName,
+                        baseCurrency = header.baseCurrency,
+                        startDateMillis = now,
+                        budgetMinor = header.budgetMinor,
+                        inviteCode = header.inviteCode,
+                        createdBy = mapUid(header.createdBy),
+                        updatedAt = now,
+                        syncStatus = SyncStatus.PENDING_CREATE
+                    )
+                    val log = ActivityLog(
+                        id = UUID.randomUUID().toString(),
+                        groupId = targetGroupId,
+                        entityId = targetGroupId,
+                        actorUserId = me.id,
+                        action = ActivityAction.EXPENSE_UPDATED,
+                        summary = "Synced updates for \"${group.name}\" directly",
+                        timestampMillis = now,
+                        updatedAt = now,
+                        syncStatus = SyncStatus.PENDING_CREATE
+                    )
+
+                    repository.upsertUser(me)
+                    val count = repository.mergeGroupSyncSnapshot(
+                        group = group,
+                        members = mergedMembers.values.toList(),
+                        expenses = remappedExpenses,
+                        settlements = remappedSettlements,
+                        contributions = remappedContributions,
+                        activityLog = log
+                    )
+                    _events.tryEmit(AppEvent.Toast("Synced $count update(s) into ${group.name}"))
+                    _events.tryEmit(AppEvent.GroupCreated(targetGroupId))
                 }
                 is ParsedInvite.FullInvite -> {
                     val payload = parsed.payload

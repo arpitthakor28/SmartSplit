@@ -44,6 +44,14 @@ interface SmartSplitRepository {
     suspend fun saveSettlement(settlement: Settlement, activityLog: ActivityLog)
     suspend fun savePoolContributions(contributions: List<PoolContribution>, activityLog: ActivityLog)
     suspend fun softDeletePoolContribution(contributionId: String, actorUserId: String, timestampMillis: Long)
+    suspend fun mergeGroupSyncSnapshot(
+        group: Group,
+        members: List<GroupMember>,
+        expenses: List<Expense>,
+        settlements: List<Settlement>,
+        contributions: List<PoolContribution>,
+        activityLog: ActivityLog
+    ): Int
     suspend fun addComment(comment: Comment)
     suspend fun clearAllLocalData()
 }

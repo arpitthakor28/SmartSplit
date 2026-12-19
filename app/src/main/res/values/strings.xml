@@ -53,10 +53,11 @@
     <string name="join_code_hint">Paste invite message, SS1- code, or link</string>
     <string name="join_code_helper">Ask your friend to tap Share inside their group and send you the invite message.</string>
     <string name="action_paste">Paste</string>
-    <string name="share_invite_title">Invite Friends</string>
-    <string name="share_invite_body">Send this full invite to your friends on WhatsApp or copy it so they can join on any phone.</string>
+    <string name="share_invite_title">Invite &amp; Sync Group</string>
+    <string name="share_invite_body">Share an invite for new friends, or share all expenses so every trip member gets new entries directly.</string>
     <string name="copy_invite_cta">Copy Invite</string>
     <string name="share_whatsapp_cta">Share Invite</string>
+    <string name="share_sync_cta">Share All Expenses</string>
     <string name="invite_copied_msg">Invite copied to clipboard</string>
     <string name="group_name_label">Group name</string>
     <string name="group_name_hint">Goa Trip, Flatmates</string>

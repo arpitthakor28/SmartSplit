@@ -1,9 +1,20 @@
 package com.example.smartsplit.domain.invite
 
+import com.example.smartsplit.domain.model.Expense
+import com.example.smartsplit.domain.model.ExpenseCategory
+import com.example.smartsplit.domain.model.ExpenseItem
+import com.example.smartsplit.domain.model.ExpensePayer
+import com.example.smartsplit.domain.model.ExpenseSplit
 import com.example.smartsplit.domain.model.Group
 import com.example.smartsplit.domain.model.GroupMember
 import com.example.smartsplit.domain.model.MemberRole
+import com.example.smartsplit.domain.model.PaymentMethod
+import com.example.smartsplit.domain.model.PoolContribution
+import com.example.smartsplit.domain.model.Settlement
+import com.example.smartsplit.domain.model.SplitType
+import com.example.smartsplit.domain.model.SyncStatus
 import java.io.ByteArrayOutputStream
+import java.math.BigDecimal
 import java.nio.charset.StandardCharsets
 import java.util.zip.Deflater
 import java.util.zip.Inflater
@@ -25,27 +36,38 @@ data class InvitePayload(
     val members: List<InviteMemberPayload>
 )
 
+data class GroupSyncPayload(
+    val invite: InvitePayload,
+    val expenses: List<Expense>,
+    val settlements: List<Settlement>,
+    val contributions: List<PoolContribution>
+)
+
 sealed interface ParsedInvite {
     data class FullInvite(val payload: InvitePayload) : ParsedInvite
+    data class FullSync(val payload: GroupSyncPayload) : ParsedInvite
     data class CodeOnly(val inviteCode: String) : ParsedInvite
     data object Invalid : ParsedInvite
 }
 
 /**
- * Pure Kotlin cross-device invite codec (works on API 24+ and JVM unit tests with zero extra deps).
+ * Pure Kotlin cross-device invite & group-sync codec (API 24+, zero external dependencies).
  *
- * Encodes a group snapshot as compact JSON -> Deflate -> Base64URL prefixed with `SS1-`.
- * Also extracts either a full `SS1-...` token or a short 6-letter code from pasted WhatsApp text
- * or `smartsplit://join/<CODE>?d=<TOKEN>` deep links.
+ * - `SS1-...`: Compact group invite (metadata + members).
+ * - `SS2-...`: Full group sync snapshot (metadata + members + expenses + settlements + Trip Pool contributions),
+ *   merged automatically by ID + `updatedAt` last-write-wins so every member sees new expenses without approval.
  */
 object InviteCodec {
 
     const val TOKEN_PREFIX = "SS1-"
-    private const val MAX_TOKEN_CHARS = 16_384
-    private const val MAX_DECOMPRESSED_BYTES = 32_768
+    const val SYNC_PREFIX = "SS2-"
+    private const val MAX_TOKEN_CHARS = 65_536
+    private const val MAX_DECOMPRESSED_BYTES = 262_144
     private const val MAX_MEMBERS = 50
-    private const val MAX_NAME_LEN = 80
+    private const val MAX_RECORDS = 300
+    private const val MAX_NAME_LEN = 120
 
+    private val SYNC_REGEX = Regex("SS2-[A-Za-z0-9_-]{8,65532}")
     private val TOKEN_REGEX = Regex("SS1-[A-Za-z0-9_-]{8,16380}")
     private val SHORT_CODE_REGEX = Regex("^[A-Za-z0-9]{4,10}$")
     private val DEEP_LINK_CODE_REGEX = Regex("smartsplit://join/([A-Za-z0-9]{4,10})", RegexOption.IGNORE_CASE)
@@ -58,33 +80,135 @@ object InviteCodec {
 
         val json = buildString {
             append('{')
-            append("\"v\":1,")
-            append("\"g\":").append(jsonStr(group.id.take(64))).append(',')
-            append("\"n\":").append(jsonStr(sanitizeText(group.name, MAX_NAME_LEN))).append(',')
-            val curr = group.baseCurrency.uppercase().takeIf { CURRENCY_REGEX.matches(it) } ?: "INR"
-            append("\"c\":").append(jsonStr(curr)).append(',')
-            if (group.budgetMinor != null && group.budgetMinor > 0L) {
-                append("\"b\":").append(group.budgetMinor).append(',')
-            }
-            append("\"k\":").append(jsonStr(group.inviteCode.uppercase().take(10))).append(',')
-            append("\"o\":").append(jsonStr(group.createdBy.take(64))).append(',')
-            append("\"m\":[")
-            activeMembers.forEachIndexed { idx, m ->
+            appendGroupHeader(group, activeMembers, version = 1)
+            append('}')
+        }
+        return TOKEN_PREFIX + base64UrlEncode(deflate(json.toByteArray(StandardCharsets.UTF_8)))
+    }
+
+    fun encodeSync(
+        group: Group,
+        members: List<GroupMember>,
+        expenses: List<Expense>,
+        settlements: List<Settlement>,
+        contributions: List<PoolContribution>
+    ): String {
+        val activeMembers = members.filter { !it.isDeleted }.take(MAX_MEMBERS)
+        val json = buildString {
+            append('{')
+            appendGroupHeader(group, activeMembers, version = 2)
+
+            append(",\"e\":[")
+            expenses.take(MAX_RECORDS).forEachIndexed { idx, e ->
                 if (idx > 0) append(',')
                 append('{')
-                append("\"i\":").append(jsonStr(m.userId.take(64))).append(',')
-                append("\"n\":").append(jsonStr(sanitizeText(m.displayName, MAX_NAME_LEN))).append(',')
-                append("\"r\":").append(jsonStr(if (m.role == MemberRole.ADMIN) "A" else "M"))
-                if (!m.upiId.isNullOrBlank()) {
-                    append(",\"u\":").append(jsonStr(sanitizeText(m.upiId, 80)))
+                append("\"id\":").append(jsonStr(e.id.take(64))).append(',')
+                append("\"t\":").append(jsonStr(sanitizeText(e.title, MAX_NAME_LEN))).append(',')
+                append("\"a\":").append(e.amountMinor).append(',')
+                append("\"c\":").append(jsonStr(safeCurrency(e.currency))).append(',')
+                append("\"r\":").append(jsonStr(e.exchangeRateToBase.take(16))).append(',')
+                append("\"d\":").append(e.dateMillis).append(',')
+                append("\"cat\":").append(jsonStr(e.category.name)).append(',')
+                append("\"st\":").append(jsonStr(e.splitType.name)).append(',')
+                if (!e.notes.isNullOrBlank()) append("\"nt\":").append(jsonStr(sanitizeText(e.notes, 300))).append(',')
+                if (e.taxMinor > 0L) append("\"tx\":").append(e.taxMinor).append(',')
+                if (e.tipMinor > 0L) append("\"tp\":").append(e.tipMinor).append(',')
+                if (e.serviceChargeMinor > 0L) append("\"sv\":").append(e.serviceChargeMinor).append(',')
+                append("\"cb\":").append(jsonStr(e.createdBy.take(64))).append(',')
+                append("\"u\":").append(e.updatedAt).append(',')
+                append("\"del\":").append(e.isDeleted).append(',')
+
+                append("\"p\":[")
+                e.payers.forEachIndexed { pi, p ->
+                    if (pi > 0) append(',')
+                    append("{\"i\":").append(jsonStr(p.userId.take(64))).append(",\"a\":").append(p.paidMinor).append('}')
                 }
-                append('}')
+                append("],\"s\":[")
+                e.splits.forEachIndexed { si, s ->
+                    if (si > 0) append(',')
+                    append("{\"i\":").append(jsonStr(s.userId.take(64))).append(",\"a\":").append(s.owedMinor)
+                    s.shareValue?.let { sv ->
+                        append(",\"v\":").append(jsonStr(sv.stripTrailingZeros().toPlainString().take(16)))
+                    }
+                    append('}')
+                }
+                append("],\"it\":[")
+                e.items.forEachIndexed { ii, item ->
+                    if (ii > 0) append(',')
+                    append("{\"id\":").append(jsonStr(item.id.take(64)))
+                        .append(",\"n\":").append(jsonStr(sanitizeText(item.name, 80)))
+                        .append(",\"a\":").append(item.amountMinor)
+                        .append(",\"as\":[")
+                    item.assigneeUserIds.forEachIndexed { ai, uid ->
+                        if (ai > 0) append(',')
+                        append(jsonStr(uid.take(64)))
+                    }
+                    append("]}")
+                }
+                append("]}")
+            }
+            append("],\"st\":[")
+            settlements.take(MAX_RECORDS).forEachIndexed { idx, s ->
+                if (idx > 0) append(',')
+                append("{\"id\":").append(jsonStr(s.id.take(64)))
+                    .append(",\"f\":").append(jsonStr(s.fromUserId.take(64)))
+                    .append(",\"t\":").append(jsonStr(s.toUserId.take(64)))
+                    .append(",\"a\":").append(s.amountMinor)
+                    .append(",\"c\":").append(jsonStr(safeCurrency(s.currency)))
+                    .append(",\"m\":").append(jsonStr(s.method.name))
+                if (!s.referenceNote.isNullOrBlank()) {
+                    append(",\"nt\":").append(jsonStr(sanitizeText(s.referenceNote, 160)))
+                }
+                append(",\"d\":").append(s.dateMillis)
+                    .append(",\"cb\":").append(jsonStr(s.createdBy.take(64)))
+                    .append(",\"u\":").append(s.updatedAt)
+                    .append(",\"del\":").append(s.isDeleted)
+                    .append('}')
+            }
+            append("],\"pc\":[")
+            contributions.take(MAX_RECORDS).forEachIndexed { idx, pc ->
+                if (idx > 0) append(',')
+                append("{\"id\":").append(jsonStr(pc.id.take(64)))
+                    .append(",\"i\":").append(jsonStr(pc.userId.take(64)))
+                    .append(",\"a\":").append(pc.amountMinor)
+                    .append(",\"c\":").append(jsonStr(safeCurrency(pc.currency)))
+                if (!pc.note.isNullOrBlank()) {
+                    append(",\"nt\":").append(jsonStr(sanitizeText(pc.note, 160)))
+                }
+                append(",\"d\":").append(pc.dateMillis)
+                    .append(",\"cb\":").append(jsonStr(pc.createdBy.take(64)))
+                    .append(",\"u\":").append(pc.updatedAt)
+                    .append(",\"del\":").append(pc.isDeleted)
+                    .append('}')
             }
             append("]}")
         }
+        return SYNC_PREFIX + base64UrlEncode(deflate(json.toByteArray(StandardCharsets.UTF_8)))
+    }
 
-        val compressed = deflate(json.toByteArray(StandardCharsets.UTF_8))
-        return TOKEN_PREFIX + base64UrlEncode(compressed)
+    private fun StringBuilder.appendGroupHeader(group: Group, members: List<GroupMember>, version: Int) {
+        append("\"v\":").append(version).append(',')
+        append("\"g\":").append(jsonStr(group.id.take(64))).append(',')
+        append("\"n\":").append(jsonStr(sanitizeText(group.name, MAX_NAME_LEN))).append(',')
+        append("\"c\":").append(jsonStr(safeCurrency(group.baseCurrency))).append(',')
+        if (group.budgetMinor != null && group.budgetMinor > 0L) {
+            append("\"b\":").append(group.budgetMinor).append(',')
+        }
+        append("\"k\":").append(jsonStr(group.inviteCode.uppercase().take(10))).append(',')
+        append("\"o\":").append(jsonStr(group.createdBy.take(64))).append(',')
+        append("\"m\":[")
+        members.forEachIndexed { idx, m ->
+            if (idx > 0) append(',')
+            append('{')
+            append("\"i\":").append(jsonStr(m.userId.take(64))).append(',')
+            append("\"n\":").append(jsonStr(sanitizeText(m.displayName, MAX_NAME_LEN))).append(',')
+            append("\"r\":").append(jsonStr(if (m.role == MemberRole.ADMIN) "A" else "M"))
+            if (!m.upiId.isNullOrBlank()) {
+                append(",\"u\":").append(jsonStr(sanitizeText(m.upiId, 80)))
+            }
+            append('}')
+        }
+        append(']')
     }
 
     fun buildShareMessage(group: Group, members: List<GroupMember>): String {
@@ -98,24 +222,44 @@ object InviteCodec {
         }
     }
 
+    fun buildSyncMessage(
+        group: Group,
+        members: List<GroupMember>,
+        expenses: List<Expense>,
+        settlements: List<Settlement>,
+        contributions: List<PoolContribution>
+    ): String {
+        val token = encodeSync(group, members, expenses, settlements, contributions)
+        return buildString {
+            append("SmartSplit expense sync for \"${group.name}\" (${expenses.count { !it.isDeleted }} expenses)\n")
+            append("Link: smartsplit://join/${group.inviteCode}?d=$token\n\n")
+            append("Paste in SmartSplit → Groups → Join Code to merge automatically:\n")
+            append(token)
+        }
+    }
+
     fun parse(rawInput: String): ParsedInvite {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return ParsedInvite.Invalid
 
-        // 1. Check for embedded full SS1-... token anywhere in pasted text or URL
-        val tokenMatch = TOKEN_REGEX.find(trimmed)?.value
-        if (tokenMatch != null) {
+        // 1. Check for full SS2-... sync snapshot first
+        SYNC_REGEX.find(trimmed)?.value?.let { syncToken ->
+            decodeSyncToken(syncToken)?.let { return ParsedInvite.FullSync(it) }
+            return ParsedInvite.Invalid
+        }
+
+        // 2. Check for SS1-... invite token
+        TOKEN_REGEX.find(trimmed)?.value?.let { tokenMatch ->
             decodeToken(tokenMatch)?.let { return ParsedInvite.FullInvite(it) }
             return ParsedInvite.Invalid
         }
 
-        // 2. Check for deep-link short code
-        val deepLinkMatch = DEEP_LINK_CODE_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
-        if (deepLinkMatch != null) {
-            return ParsedInvite.CodeOnly(deepLinkMatch.uppercase())
+        // 3. Check for deep-link short code
+        DEEP_LINK_CODE_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.let { code ->
+            return ParsedInvite.CodeOnly(code.uppercase())
         }
 
-        // 3. Check for plain short alphanumeric invite code
+        // 4. Plain short alphanumeric invite code
         if (SHORT_CODE_REGEX.matches(trimmed)) {
             return ParsedInvite.CodeOnly(trimmed.uppercase())
         }
@@ -125,26 +269,139 @@ object InviteCodec {
 
     fun decodeToken(token: String): InvitePayload? {
         if (!token.startsWith(TOKEN_PREFIX) || token.length > MAX_TOKEN_CHARS) return null
-        val encodedBody = token.removePrefix(TOKEN_PREFIX)
-        val compressed = base64UrlDecode(encodedBody) ?: return null
-        val bytes = inflateBounded(compressed, MAX_DECOMPRESSED_BYTES) ?: return null
-        val jsonText = String(bytes, StandardCharsets.UTF_8)
-        return parseInviteJson(jsonText)
+        val jsonText = inflateToken(token.removePrefix(TOKEN_PREFIX)) ?: return null
+        return runCatching {
+            val root = JsonReader(jsonText).readObject()
+            if ((root["v"] as? Number)?.toInt() != 1) return null
+            parseHeader(root)
+        }.getOrNull()
     }
 
-    private fun parseInviteJson(json: String): InvitePayload? = runCatching {
-        val root = JsonReader(json).readObject()
-        val version = (root["v"] as? Number)?.toInt() ?: return null
-        if (version != 1) return null
+    @Suppress("UNCHECKED_CAST")
+    fun decodeSyncToken(token: String): GroupSyncPayload? {
+        if (!token.startsWith(SYNC_PREFIX) || token.length > MAX_TOKEN_CHARS) return null
+        val jsonText = inflateToken(token.removePrefix(SYNC_PREFIX)) ?: return null
+        return runCatching {
+            val root = JsonReader(jsonText).readObject()
+            if ((root["v"] as? Number)?.toInt() != 2) return null
+            val header = parseHeader(root) ?: return null
+            val groupId = header.groupId
 
+            val expenses = (root["e"] as? List<Map<String, Any?>>).orEmpty().take(MAX_RECORDS).mapNotNull { m ->
+                val id = (m["id"] as? String)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val title = (m["t"] as? String)?.let { sanitizeText(it, MAX_NAME_LEN) }?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                val amount = (m["a"] as? Number)?.toLong()?.takeIf { it >= 0L } ?: return@mapNotNull null
+                val curr = safeCurrency(m["c"] as? String)
+                val rate = (m["r"] as? String)?.takeIf { it.isNotBlank() } ?: "1.0"
+                val date = (m["d"] as? Number)?.toLong() ?: 0L
+                val cat = runCatching { ExpenseCategory.valueOf(m["cat"] as? String ?: "OTHER") }.getOrDefault(ExpenseCategory.OTHER)
+                val splitType = runCatching { SplitType.valueOf(m["st"] as? String ?: "EQUAL") }.getOrDefault(SplitType.EQUAL)
+                val notes = (m["nt"] as? String)?.let { sanitizeText(it, 300) }?.takeIf { it.isNotEmpty() }
+                val tax = (m["tx"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+                val tip = (m["tp"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+                val svc = (m["sv"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+                val createdBy = (m["cb"] as? String)?.takeIf { it.isNotBlank() } ?: header.createdBy
+                val updatedAt = (m["u"] as? Number)?.toLong() ?: date
+                val isDeleted = m["del"] as? Boolean ?: false
+
+                val payers = (m["p"] as? List<Map<String, Any?>>).orEmpty().mapNotNull { p ->
+                    val uid = (p["i"] as? String)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val paid = (p["a"] as? Number)?.toLong()?.takeIf { it >= 0L } ?: return@mapNotNull null
+                    ExpensePayer(id, uid, paid)
+                }
+                val splits = (m["s"] as? List<Map<String, Any?>>).orEmpty().mapNotNull { s ->
+                    val uid = (s["i"] as? String)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val owed = (s["a"] as? Number)?.toLong()?.takeIf { it >= 0L } ?: return@mapNotNull null
+                    val sv = (s["v"] as? String)?.let { runCatching { BigDecimal(it) }.getOrNull() }
+                    ExpenseSplit(id, uid, owed, sv)
+                }
+                val items = (m["it"] as? List<Map<String, Any?>>).orEmpty().mapNotNull { itMap ->
+                    val itemId = (itMap["id"] as? String)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val name = (itMap["n"] as? String)?.let { sanitizeText(it, 80) }?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                    val itemAmt = (itMap["a"] as? Number)?.toLong()?.takeIf { it >= 0L } ?: return@mapNotNull null
+                    val assignees = (itMap["as"] as? List<String>).orEmpty()
+                    ExpenseItem(itemId, id, name, itemAmt, assignees)
+                }
+
+                Expense(
+                    id = id,
+                    groupId = groupId,
+                    title = title,
+                    amountMinor = amount,
+                    currency = curr,
+                    exchangeRateToBase = rate,
+                    dateMillis = date,
+                    category = cat,
+                    splitType = splitType,
+                    notes = notes,
+                    taxMinor = tax,
+                    tipMinor = tip,
+                    serviceChargeMinor = svc,
+                    createdBy = createdBy,
+                    updatedAt = updatedAt,
+                    isDeleted = isDeleted,
+                    syncStatus = SyncStatus.PENDING_UPDATE,
+                    payers = payers,
+                    splits = splits,
+                    items = items
+                )
+            }
+
+            val settlements = (root["st"] as? List<Map<String, Any?>>).orEmpty().take(MAX_RECORDS).mapNotNull { s ->
+                val id = (s["id"] as? String)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val from = (s["f"] as? String)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val to = (s["t"] as? String)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val amount = (s["a"] as? Number)?.toLong()?.takeIf { it > 0L } ?: return@mapNotNull null
+                val method = runCatching { PaymentMethod.valueOf(s["m"] as? String ?: "CASH") }.getOrDefault(PaymentMethod.CASH)
+                Settlement(
+                    id = id,
+                    groupId = groupId,
+                    fromUserId = from,
+                    toUserId = to,
+                    amountMinor = amount,
+                    currency = safeCurrency(s["c"] as? String),
+                    method = method,
+                    referenceNote = (s["nt"] as? String)?.let { sanitizeText(it, 160) }?.takeIf { it.isNotEmpty() },
+                    dateMillis = (s["d"] as? Number)?.toLong() ?: 0L,
+                    createdBy = (s["cb"] as? String)?.takeIf { it.isNotBlank() } ?: from,
+                    updatedAt = (s["u"] as? Number)?.toLong() ?: 0L,
+                    isDeleted = s["del"] as? Boolean ?: false,
+                    syncStatus = SyncStatus.PENDING_UPDATE
+                )
+            }
+
+            val contributions = (root["pc"] as? List<Map<String, Any?>>).orEmpty().take(MAX_RECORDS).mapNotNull { pc ->
+                val id = (pc["id"] as? String)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val uid = (pc["i"] as? String)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val amount = (pc["a"] as? Number)?.toLong()?.takeIf { it > 0L } ?: return@mapNotNull null
+                PoolContribution(
+                    id = id,
+                    groupId = groupId,
+                    userId = uid,
+                    amountMinor = amount,
+                    currency = safeCurrency(pc["c"] as? String),
+                    note = (pc["nt"] as? String)?.let { sanitizeText(it, 160) }?.takeIf { it.isNotEmpty() },
+                    dateMillis = (pc["d"] as? Number)?.toLong() ?: 0L,
+                    createdBy = (pc["cb"] as? String)?.takeIf { it.isNotBlank() } ?: uid,
+                    updatedAt = (pc["u"] as? Number)?.toLong() ?: 0L,
+                    isDeleted = pc["del"] as? Boolean ?: false,
+                    syncStatus = SyncStatus.PENDING_UPDATE
+                )
+            }
+
+            GroupSyncPayload(header, expenses, settlements, contributions)
+        }.getOrNull()
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun parseHeader(root: Map<String, Any?>): InvitePayload? {
         val groupId = (root["g"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val groupName = (root["n"] as? String)?.let { sanitizeText(it, MAX_NAME_LEN) }?.takeIf { it.isNotEmpty() } ?: return null
-        val currency = (root["c"] as? String)?.uppercase()?.takeIf { CURRENCY_REGEX.matches(it) } ?: "INR"
+        val currency = safeCurrency(root["c"] as? String)
         val budgetMinor = (root["b"] as? Number)?.toLong()?.takeIf { it > 0L }
         val inviteCode = (root["k"] as? String)?.uppercase()?.filter { it.isLetterOrDigit() }?.takeIf { it.length in 4..10 } ?: return null
         val createdBy = (root["o"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: "creator"
 
-        @Suppress("UNCHECKED_CAST")
         val rawMembers = root["m"] as? List<Map<String, Any?>> ?: emptyList()
         val members = rawMembers.take(MAX_MEMBERS).mapNotNull { m ->
             val uid = (m["i"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
@@ -155,7 +412,7 @@ object InviteCodec {
         }
         if (members.isEmpty()) return null
 
-        InvitePayload(
+        return InvitePayload(
             groupId = groupId.take(64),
             groupName = groupName,
             baseCurrency = currency,
@@ -164,7 +421,16 @@ object InviteCodec {
             createdBy = createdBy.take(64),
             members = members
         )
-    }.getOrNull()
+    }
+
+    private fun inflateToken(encodedBody: String): String? {
+        val compressed = base64UrlDecode(encodedBody) ?: return null
+        val bytes = inflateBounded(compressed, MAX_DECOMPRESSED_BYTES) ?: return null
+        return String(bytes, StandardCharsets.UTF_8)
+    }
+
+    private fun safeCurrency(raw: String?): String =
+        raw?.uppercase()?.takeIf { CURRENCY_REGEX.matches(it) } ?: "INR"
 
     private fun sanitizeText(input: String, maxLen: Int): String =
         input.filter { !it.isISOControl() }.trim().take(maxLen)
@@ -197,7 +463,7 @@ object InviteCodec {
                 val count = inflater.inflate(buffer)
                 if (count == 0 && inflater.needsInput()) break
                 total += count
-                if (total > maxBytes) return null // zip-bomb guard
+                if (total > maxBytes) return null
                 out.write(buffer, 0, count)
             }
             out.toByteArray()
@@ -276,7 +542,6 @@ object InviteCodec {
         append('"')
     }
 
-    /** Minimal strict recursive-descent JSON reader (pure Kotlin, zero Android/external dependencies). */
     private class JsonReader(private val s: String) {
         private var pos = 0
 
