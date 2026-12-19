@@ -49,9 +49,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -208,21 +208,38 @@ private fun JoinGroupCodeDialog(
     onDismiss: () -> Unit,
     onJoin: (String) -> Unit
 ) {
+    val clipboard = LocalClipboardManager.current
     var code by remember(initialCode) { mutableStateOf(initialCode) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.join_group_title)) },
         text = {
-            OutlinedTextField(
-                value = code,
-                onValueChange = { code = it.uppercase().filter { c -> c.isLetterOrDigit() }.take(10) },
-                label = { Text(stringResource(R.string.join_code_label)) },
-                placeholder = { Text(stringResource(R.string.join_code_hint)) },
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(R.string.join_code_helper),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { code = it },
+                    label = { Text(stringResource(R.string.join_code_label)) },
+                    placeholder = { Text(stringResource(R.string.join_code_hint)) },
+                    minLines = 2,
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(
+                    onClick = {
+                        val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                        if (pasted.isNotEmpty()) code = pasted
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(stringResource(R.string.action_paste))
+                }
+            }
         },
         confirmButton = {
             TextButton(

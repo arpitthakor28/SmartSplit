@@ -56,8 +56,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -121,9 +123,14 @@ fun GroupDetailScreen(
     var settleTarget by remember { mutableStateOf<DebtTransfer?>(null) }
     var showAddMember by remember { mutableStateOf(false) }
     var showAddContribution by remember { mutableStateOf(false) }
+    var showShareInvite by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
-    val inviteShareText = stringResource(R.string.group_invite_share_text, group.name, group.inviteCode)
+    val clipboard = LocalClipboardManager.current
+    val inviteShareMessage = remember(group, members) {
+        viewModel.buildInviteShareMessage(group, members)
+    }
+    val copiedMsg = stringResource(R.string.invite_copied_msg)
 
     val filteredExpenses = remember(expenses, searchQuery, splitFilter, sourceFilter) {
         expenses.filter { e ->
@@ -163,13 +170,7 @@ fun GroupDetailScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = {
-                        val intent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, inviteShareText)
-                        }
-                        context.startActivity(Intent.createChooser(intent, group.name))
-                    }) {
+                    IconButton(onClick = { showShareInvite = true }) {
                         Icon(Icons.Outlined.Share, contentDescription = stringResource(R.string.action_share))
                     }
                     IconButton(onClick = { showDeleteConfirm = true }) {
@@ -334,6 +335,68 @@ fun GroupDetailScreen(
                     currency = group.baseCurrency,
                     note = note
                 )
+            }
+        )
+    }
+
+    if (showShareInvite) {
+        AlertDialog(
+            onDismissRequest = { showShareInvite = false },
+            title = { Text(stringResource(R.string.share_invite_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = group.inviteCode,
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                    Text(
+                        text = stringResource(R.string.share_invite_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(inviteShareMessage))
+                                onMessage(copiedMsg)
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(stringResource(R.string.copy_invite_cta))
+                        }
+                        Button(
+                            onClick = {
+                                showShareInvite = false
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, inviteShareMessage)
+                                }
+                                context.startActivity(Intent.createChooser(intent, group.name))
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(stringResource(R.string.share_whatsapp_cta))
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showShareInvite = false }) {
+                    Text(stringResource(R.string.action_close))
+                }
             }
         )
     }

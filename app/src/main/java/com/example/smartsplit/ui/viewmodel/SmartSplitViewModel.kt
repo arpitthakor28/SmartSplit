@@ -2,6 +2,8 @@ package com.example.smartsplit.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.smartsplit.domain.invite.InviteCodec
+import com.example.smartsplit.domain.invite.ParsedInvite
 import com.example.smartsplit.domain.model.ActivityAction
 import com.example.smartsplit.domain.model.ActivityLog
 import com.example.smartsplit.domain.model.AppResult
@@ -309,51 +311,165 @@ class SmartSplitViewModel @Inject constructor(
         }
     }
 
-    fun joinGroupByInviteCode(rawCode: String) {
-        val code = rawCode.trim().uppercase()
-        if (code.isEmpty()) return
+    fun buildInviteShareMessage(group: Group, members: List<GroupMember>): String =
+        InviteCodec.buildShareMessage(group, members)
+
+    fun buildInviteToken(group: Group, members: List<GroupMember>): String =
+        InviteCodec.encode(group, members)
+
+    fun joinGroupByInviteCode(rawInput: String) {
+        val parsed = InviteCodec.parse(rawInput)
         viewModelScope.launch {
-            val group = repository.findGroupByInviteCode(code)
-            if (group == null) {
-                _events.tryEmit(
-                    AppEvent.Toast("No group with code $code found on this device. Connect Firebase sync to join groups from another phone.")
-                )
-                return@launch
-            }
-            val me = uiState.value.currentUser
-            val alreadyMember = uiState.value.membersFor(group.id).any { it.userId == me.id && it.isActive && !it.isDeleted }
-            if (alreadyMember) {
-                _events.tryEmit(AppEvent.Toast("You are already in ${group.name}"))
-                _events.tryEmit(AppEvent.GroupCreated(group.id))
-            } else {
-                val now = System.currentTimeMillis()
-                repository.addGroupMember(
-                    GroupMember(
-                        groupId = group.id,
-                        userId = me.id,
-                        displayName = me.name,
-                        role = MemberRole.MEMBER,
-                        upiId = me.upiId,
-                        isActive = true,
-                        joinedAt = now,
+            when (parsed) {
+                is ParsedInvite.Invalid -> {
+                    _events.tryEmit(
+                        AppEvent.Toast("Invalid invite. Paste the full invite message or SS1- code from your friend.")
+                    )
+                }
+                is ParsedInvite.CodeOnly -> {
+                    joinExistingLocalGroupByCode(parsed.inviteCode)
+                }
+                is ParsedInvite.FullInvite -> {
+                    val payload = parsed.payload
+                    val existing = repository.findGroupByInviteCode(payload.inviteCode)
+                    if (existing != null) {
+                        joinExistingLocalGroupByCode(existing.inviteCode)
+                        return@launch
+                    }
+
+                    val now = System.currentTimeMillis()
+                    val me = uiState.value.currentUser
+                    val importedGroupId = payload.groupId.ifBlank { "g_${UUID.randomUUID().toString().take(8)}" }
+
+                    // Prevent ID collision when both phones use the default local user ID ("local_me").
+                    val creatorRemap = mutableMapOf<String, String>()
+                    val importedMembers = payload.members.mapIndexed { idx, m ->
+                        val resolvedId = if (m.userId == me.id) {
+                            val remapped = "peer_${importedGroupId.take(6)}_$idx"
+                            creatorRemap[m.userId] = remapped
+                            remapped
+                        } else {
+                            m.userId
+                        }
+                        GroupMember(
+                            groupId = importedGroupId,
+                            userId = resolvedId,
+                            displayName = m.displayName,
+                            role = m.role,
+                            upiId = m.upiId,
+                            isActive = true,
+                            joinedAt = now,
+                            updatedAt = now,
+                            syncStatus = SyncStatus.PENDING_CREATE
+                        )
+                    }.toMutableList()
+
+                    // Add the joining user if they are not already listed under their own ID.
+                    val meMatchesExistingName = importedMembers.any {
+                        it.displayName.equals(me.name, ignoreCase = true) && it.role != MemberRole.ADMIN
+                    }
+                    if (!meMatchesExistingName && importedMembers.none { it.userId == me.id }) {
+                        importedMembers.add(
+                            GroupMember(
+                                groupId = importedGroupId,
+                                userId = me.id,
+                                displayName = me.name,
+                                role = MemberRole.MEMBER,
+                                upiId = me.upiId,
+                                isActive = true,
+                                joinedAt = now,
+                                updatedAt = now,
+                                syncStatus = SyncStatus.PENDING_CREATE
+                            )
+                        )
+                    } else if (meMatchesExistingName) {
+                        // Claim the matching non-admin placeholder member with this phone's user ID
+                        // so future balances map cleanly to "You".
+                        val matchIdx = importedMembers.indexOfFirst {
+                            it.displayName.equals(me.name, ignoreCase = true) && it.role != MemberRole.ADMIN
+                        }
+                        if (matchIdx >= 0) {
+                            val existingMember = importedMembers[matchIdx]
+                            importedMembers[matchIdx] = existingMember.copy(
+                                userId = me.id,
+                                upiId = me.upiId ?: existingMember.upiId
+                            )
+                        }
+                    }
+
+                    val group = Group(
+                        id = importedGroupId,
+                        name = payload.groupName,
+                        baseCurrency = payload.baseCurrency,
+                        startDateMillis = now,
+                        budgetMinor = payload.budgetMinor,
+                        inviteCode = payload.inviteCode,
+                        createdBy = creatorRemap[payload.createdBy] ?: payload.createdBy,
                         updatedAt = now,
                         syncStatus = SyncStatus.PENDING_CREATE
-                    ),
-                    ActivityLog(
+                    )
+                    val log = ActivityLog(
                         id = UUID.randomUUID().toString(),
-                        groupId = group.id,
+                        groupId = importedGroupId,
                         entityId = me.id,
                         actorUserId = me.id,
                         action = ActivityAction.MEMBER_JOINED,
-                        summary = "${me.name} joined using invite code $code",
+                        summary = "${me.name} joined \"${payload.groupName}\" via invite",
                         timestampMillis = now,
                         updatedAt = now,
                         syncStatus = SyncStatus.PENDING_CREATE
                     )
-                )
-                _events.tryEmit(AppEvent.Toast("Joined ${group.name}"))
-                _events.tryEmit(AppEvent.GroupCreated(group.id))
+
+                    repository.upsertUser(me)
+                    repository.createGroup(group, importedMembers, log)
+                    _events.tryEmit(AppEvent.Toast("Joined ${payload.groupName}"))
+                    _events.tryEmit(AppEvent.GroupCreated(importedGroupId))
+                }
             }
+        }
+    }
+
+    private suspend fun joinExistingLocalGroupByCode(code: String) {
+        val group = repository.findGroupByInviteCode(code)
+        if (group == null) {
+            _events.tryEmit(
+                AppEvent.Toast("Group $code is not on this phone yet. Ask your friend to tap Share and send the full invite message starting with SS1-.")
+            )
+            return
+        }
+        val me = uiState.value.currentUser
+        val alreadyMember = uiState.value.membersFor(group.id).any { it.userId == me.id && it.isActive && !it.isDeleted }
+        if (alreadyMember) {
+            _events.tryEmit(AppEvent.Toast("You are already in ${group.name}"))
+            _events.tryEmit(AppEvent.GroupCreated(group.id))
+        } else {
+            val now = System.currentTimeMillis()
+            repository.addGroupMember(
+                GroupMember(
+                    groupId = group.id,
+                    userId = me.id,
+                    displayName = me.name,
+                    role = MemberRole.MEMBER,
+                    upiId = me.upiId,
+                    isActive = true,
+                    joinedAt = now,
+                    updatedAt = now,
+                    syncStatus = SyncStatus.PENDING_CREATE
+                ),
+                ActivityLog(
+                    id = UUID.randomUUID().toString(),
+                    groupId = group.id,
+                    entityId = me.id,
+                    actorUserId = me.id,
+                    action = ActivityAction.MEMBER_JOINED,
+                    summary = "${me.name} joined using invite code $code",
+                    timestampMillis = now,
+                    updatedAt = now,
+                    syncStatus = SyncStatus.PENDING_CREATE
+                )
+            )
+            _events.tryEmit(AppEvent.Toast("Joined ${group.name}"))
+            _events.tryEmit(AppEvent.GroupCreated(group.id))
         }
     }
 

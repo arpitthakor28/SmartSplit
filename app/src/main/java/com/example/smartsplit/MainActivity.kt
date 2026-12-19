@@ -19,7 +19,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val deepLinkInviteCode = intent?.data?.takeIf {
             it.scheme == "smartsplit" && it.host == "join"
-        }?.lastPathSegment?.trim()?.takeIf { it.isNotEmpty() }
+        }?.let { uri ->
+            uri.getQueryParameter("d")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: uri.lastPathSegment?.trim()?.takeIf { it.isNotEmpty() }
+        }
 
         setContent {
             val viewModel: SmartSplitViewModel = hiltViewModel()
