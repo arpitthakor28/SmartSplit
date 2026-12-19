@@ -1,11 +1,13 @@
 package com.example.smartsplit.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,8 +21,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.GroupAdd
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
@@ -36,6 +39,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -43,12 +47,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.smartsplit.R
 import com.example.smartsplit.domain.model.Friend
-import com.example.smartsplit.ui.components.EmptyStateView
 import com.example.smartsplit.ui.components.GroupListCard
 import com.example.smartsplit.ui.components.SyncStatusBadge
 import com.example.smartsplit.ui.viewmodel.AppUiState
@@ -59,10 +67,21 @@ private val SUPPORTED_CURRENCIES = listOf("INR", "USD", "EUR", "GBP", "AED")
 @Composable
 fun GroupsScreen(
     state: AppUiState,
+    initialInviteCode: String? = null,
     onOpenGroup: (String) -> Unit,
-    onCreateGroup: (name: String, currency: String, budgetText: String, selectedFriends: List<Friend>, extraNames: List<String>) -> Unit
+    onCreateGroup: (name: String, currency: String, budgetText: String, selectedFriends: List<Friend>, extraNames: List<String>) -> Unit,
+    onJoinByCode: (String) -> Unit
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
+    var showJoinDialog by remember { mutableStateOf(false) }
+    var prefillCode by remember { mutableStateOf("") }
+
+    LaunchedEffect(initialInviteCode) {
+        if (!initialInviteCode.isNullOrBlank()) {
+            prefillCode = initialInviteCode.uppercase()
+            showJoinDialog = true
+        }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -76,8 +95,13 @@ fun GroupsScreen(
                     )
                 },
                 actions = {
+                    TextButton(onClick = { prefillCode = ""; showJoinDialog = true }) {
+                        Icon(Icons.Outlined.Key, contentDescription = null)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(stringResource(R.string.join_with_code_cta))
+                    }
                     SyncStatusBadge(pendingCount = state.pendingSyncCount)
-                    Spacer(modifier = Modifier.width(12.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                 }
             )
         },
@@ -92,16 +116,47 @@ fun GroupsScreen(
         }
     ) { padding ->
         if (state.groupCards.isEmpty()) {
-            EmptyStateView(
-                title = stringResource(R.string.empty_groups_title),
-                body = stringResource(R.string.empty_groups_body),
-                icon = Icons.Outlined.GroupAdd,
-                ctaLabel = stringResource(R.string.empty_groups_cta),
-                onCtaClick = { showCreateDialog = true },
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
-            )
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.app_banner),
+                    contentDescription = stringResource(R.string.cd_app_logo),
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .clip(MaterialTheme.shapes.large)
+                )
+                Spacer(modifier = Modifier.height(22.dp))
+                Text(
+                    text = stringResource(R.string.empty_groups_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = stringResource(R.string.empty_groups_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(20.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(onClick = { showCreateDialog = true }) {
+                        Text(stringResource(R.string.empty_groups_cta))
+                    }
+                    OutlinedButton(onClick = { prefillCode = ""; showJoinDialog = true }) {
+                        Text(stringResource(R.string.join_with_code_cta))
+                    }
+                }
+            }
         } else {
             LazyColumn(
                 modifier = Modifier
@@ -134,6 +189,55 @@ fun GroupsScreen(
             }
         )
     }
+
+    if (showJoinDialog) {
+        JoinGroupCodeDialog(
+            initialCode = prefillCode,
+            onDismiss = { showJoinDialog = false },
+            onJoin = { code ->
+                showJoinDialog = false
+                onJoinByCode(code)
+            }
+        )
+    }
+}
+
+@Composable
+private fun JoinGroupCodeDialog(
+    initialCode: String,
+    onDismiss: () -> Unit,
+    onJoin: (String) -> Unit
+) {
+    var code by remember(initialCode) { mutableStateOf(initialCode) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.join_group_title)) },
+        text = {
+            OutlinedTextField(
+                value = code,
+                onValueChange = { code = it.uppercase().filter { c -> c.isLetterOrDigit() }.take(10) },
+                label = { Text(stringResource(R.string.join_code_label)) },
+                placeholder = { Text(stringResource(R.string.join_code_hint)) },
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onJoin(code) },
+                enabled = code.trim().length >= 4
+            ) {
+                Text(stringResource(R.string.action_join))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        }
+    )
 }
 
 @Composable

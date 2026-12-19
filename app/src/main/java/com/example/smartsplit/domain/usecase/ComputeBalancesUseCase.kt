@@ -13,14 +13,50 @@ import com.example.smartsplit.domain.model.TRIP_POOL_USER_ID
 import javax.inject.Inject
 
 /**
- * Pure Kotlin balance engine supporting direct member payments AND shared Trip Pool ("kitty")
- * contributions / pool-paid expenses.
+ * Pure Kotlin balance engine with clean separation between:
+ * 1. **Direct / Other Payments**: expenses paid personally by members (never mixed into Trip Pool).
+ * 2. **Trip Pool**: pre-trip contributions and expenses paid from [TRIP_POOL_USER_ID].
  *
  * Sign convention:
  * - Positive net balance: others (or the Trip Pool) owe this member.
- * - Negative net balance: this member owes others (or the Trip Pool is holding leftover cash).
+ * - Negative net balance: this member owes others (or the Trip Pool holds leftover cash).
  */
 class ComputeBalancesUseCase @Inject constructor() {
+
+    /**
+     * Computes balances strictly for **Direct / Other Payments** (excludes Trip Pool contributions
+     * and expenses funded from the Trip Pool).
+     */
+    fun computeDirectBalances(
+        members: List<GroupMember>,
+        expenses: List<Expense>,
+        settlements: List<Settlement>
+    ): List<BalanceEntry> {
+        val directExpenses = expenses.filter { !it.isDeleted && !isPoolExpense(it) }
+        val directSettlements = settlements.filter {
+            !it.isDeleted && it.fromUserId != TRIP_POOL_USER_ID && it.toUserId != TRIP_POOL_USER_ID
+        }
+        return invoke(members, directExpenses, directSettlements, emptyList())
+    }
+
+    /**
+     * Computes balances strictly for the **Trip Pool** (contributions vs expenses paid from Trip Pool).
+     */
+    fun computePoolBalances(
+        members: List<GroupMember>,
+        expenses: List<Expense>,
+        settlements: List<Settlement>,
+        contributions: List<PoolContribution>
+    ): List<BalanceEntry> {
+        val poolExpenses = expenses.filter { !it.isDeleted && isPoolExpense(it) }
+        val poolSettlements = settlements.filter {
+            !it.isDeleted && (it.fromUserId == TRIP_POOL_USER_ID || it.toUserId == TRIP_POOL_USER_ID)
+        }
+        return invoke(members, poolExpenses, poolSettlements, contributions)
+    }
+
+    fun isPoolExpense(expense: Expense): Boolean =
+        expense.payers.any { it.userId == TRIP_POOL_USER_ID }
 
     operator fun invoke(
         members: List<GroupMember>,

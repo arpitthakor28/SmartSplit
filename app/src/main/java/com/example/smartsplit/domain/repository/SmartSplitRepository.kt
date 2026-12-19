@@ -31,6 +31,7 @@ interface SmartSplitRepository {
     fun observePendingSyncCount(): Flow<Int>
 
     suspend fun upsertUser(user: User)
+    suspend fun findGroupByInviteCode(inviteCode: String): Group?
     suspend fun upsertFriend(friend: Friend)
     suspend fun softDeleteFriend(friendId: String)
     suspend fun createGroup(group: Group, members: List<GroupMember>, activityLog: ActivityLog)

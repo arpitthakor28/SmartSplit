@@ -107,6 +107,9 @@ class SmartSplitRepositoryImpl @Inject constructor(
         userDao.upsert(UserEntity.fromDomain(user))
     }
 
+    override suspend fun findGroupByInviteCode(inviteCode: String): Group? =
+        groupDao.findByInviteCode(inviteCode.trim())?.toDomain()
+
     override suspend fun upsertFriend(friend: Friend) {
         friendDao.upsert(FriendEntity.fromDomain(friend))
     }

@@ -455,10 +455,11 @@ fun ExpenseRowCard(
     expense: Expense,
     currentUserId: String,
     memberNames: Map<String, String>,
-    onDelete: (() -> Unit)? = null,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val moneyColors = LocalMoneyColors.current
+    val isPool = expense.payers.any { it.userId == TRIP_POOL_USER_ID }
     val yourPaid = expense.payers.filter { it.userId == currentUserId }.sumOf { it.paidMinor }
     val yourOwed = expense.splits.filter { it.userId == currentUserId }.sumOf { it.owedMinor }
     val yourImpact = yourPaid - yourOwed
@@ -475,7 +476,10 @@ fun ExpenseRowCard(
     }
 
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
+            .clickable(onClick = onClick),
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
@@ -486,15 +490,19 @@ fun ExpenseRowCard(
         ) {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(46.dp)
                     .clip(MaterialTheme.shapes.small)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
+                    .background(
+                        if (isPool) MaterialTheme.colorScheme.secondaryContainer
+                        else MaterialTheme.colorScheme.primaryContainer
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = categoryIcon(expense.category),
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    tint = if (isPool) MaterialTheme.colorScheme.onSecondaryContainer
+                    else MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -509,31 +517,45 @@ fun ExpenseRowCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(2.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "$dateText · $payerLabel",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = "$dateText · $payerLabel",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SplitTypeBadge(type = expense.splitType)
+                    if (isPool) {
+                        Surface(
+                            shape = MaterialTheme.shapes.extraSmall,
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                text = tripPoolLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
                     if (expense.syncStatus != SyncStatus.SYNCED) {
-                        Spacer(modifier = Modifier.width(6.dp))
                         Icon(
                             Icons.Outlined.CloudUpload,
                             contentDescription = stringResource(R.string.sync_offline_ready),
                             tint = moneyColors.warning,
-                            modifier = Modifier.size(13.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(6.dp))
-                SplitTypeBadge(type = expense.splitType)
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(10.dp))
 
             Column(horizontalAlignment = Alignment.End) {
                 Text(
@@ -541,6 +563,7 @@ fun ExpenseRowCard(
                     style = MoneyNumericStyle.copy(fontSize = MaterialTheme.typography.titleMedium.fontSize),
                     color = MaterialTheme.colorScheme.onSurface
                 )
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = MoneyFormatter.format(yourImpact, expense.currency, showSign = true),
                     style = MoneyNumericStyle.copy(
@@ -553,17 +576,6 @@ fun ExpenseRowCard(
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
                 )
-            }
-
-            if (onDelete != null) {
-                IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        Icons.Outlined.DeleteOutline,
-                        contentDescription = stringResource(R.string.action_delete),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
             }
         }
     }

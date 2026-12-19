@@ -92,6 +92,7 @@ fun GroupDetailScreen(
     viewModel: SmartSplitViewModel,
     onBack: () -> Unit,
     onAddExpense: (groupId: String, fromPool: Boolean) -> Unit,
+    onOpenExpense: (expenseId: String) -> Unit,
     onGroupDeleted: () -> Unit,
     onMessage: (String) -> Unit
 ) {
@@ -107,13 +108,16 @@ fun GroupDetailScreen(
     val contributions = state.contributionsFor(groupId)
     val summary = viewModel.groupSummary(groupId)
     val poolSummary = viewModel.groupPoolSummary(groupId)
-    val balances = viewModel.groupBalances(groupId)
-    val transfers = viewModel.groupTransfers(groupId, state.simplifyDebts, group.baseCurrency)
+    val directBalances = viewModel.groupDirectBalances(groupId)
+    val directTransfers = viewModel.groupDirectTransfers(groupId, state.simplifyDebts, group.baseCurrency)
+    val poolBalances = viewModel.groupPoolBalances(groupId)
+    val poolTransfers = viewModel.groupPoolTransfers(groupId, group.baseCurrency)
     val memberNames = members.associate { it.userId to it.displayName }
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var splitFilter by remember { mutableStateOf<SplitType?>(null) }
+    var sourceFilter by remember { mutableIntStateOf(0) } // 0=All, 1=Trip Pool, 2=Other Payments
     var settleTarget by remember { mutableStateOf<DebtTransfer?>(null) }
     var showAddMember by remember { mutableStateOf(false) }
     var showAddContribution by remember { mutableStateOf(false) }
@@ -121,11 +125,17 @@ fun GroupDetailScreen(
 
     val inviteShareText = stringResource(R.string.group_invite_share_text, group.name, group.inviteCode)
 
-    val filteredExpenses = remember(expenses, searchQuery, splitFilter) {
+    val filteredExpenses = remember(expenses, searchQuery, splitFilter, sourceFilter) {
         expenses.filter { e ->
             val matchQuery = searchQuery.isBlank() || e.title.contains(searchQuery.trim(), ignoreCase = true)
             val matchType = splitFilter == null || e.splitType == splitFilter
-            matchQuery && matchType
+            val isPool = viewModel.isPoolExpense(e)
+            val matchSource = when (sourceFilter) {
+                1 -> isPool
+                2 -> !isPool
+                else -> true
+            }
+            matchQuery && matchType && matchSource
         }
     }
 
@@ -223,9 +233,11 @@ fun GroupDetailScreen(
                     expenses = filteredExpenses,
                     searchQuery = searchQuery,
                     onSearchChange = { searchQuery = it },
+                    sourceFilter = sourceFilter,
+                    onSourceFilterChange = { sourceFilter = it },
                     splitFilter = splitFilter,
                     onFilterChange = { splitFilter = it },
-                    onDeleteExpense = viewModel::deleteExpense,
+                    onOpenExpense = onOpenExpense,
                     onAddExpense = { onAddExpense(groupId, false) },
                     onAddContribution = { showAddContribution = true },
                     onPayFromPool = { onAddExpense(groupId, true) }
@@ -234,8 +246,10 @@ fun GroupDetailScreen(
                     currency = group.baseCurrency,
                     simplifyEnabled = state.simplifyDebts,
                     onToggleSimplify = viewModel::toggleSimplifyDebts,
-                    transfers = transfers,
-                    balances = balances,
+                    directTransfers = directTransfers,
+                    directBalances = directBalances,
+                    poolTransfers = poolTransfers,
+                    poolBalances = poolBalances,
                     contributions = contributions,
                     memberNames = memberNames,
                     onSettleClick = { settleTarget = it },
@@ -359,9 +373,11 @@ private fun GroupExpensesTab(
     expenses: List<Expense>,
     searchQuery: String,
     onSearchChange: (String) -> Unit,
+    sourceFilter: Int,
+    onSourceFilterChange: (Int) -> Unit,
     splitFilter: SplitType?,
     onFilterChange: (SplitType?) -> Unit,
-    onDeleteExpense: (Expense) -> Unit,
+    onOpenExpense: (String) -> Unit,
     onAddExpense: () -> Unit,
     onAddContribution: () -> Unit,
     onPayFromPool: () -> Unit
@@ -401,9 +417,19 @@ private fun GroupExpensesTab(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 FilterChip(
-                    selected = splitFilter == null,
-                    onClick = { onFilterChange(null) },
+                    selected = sourceFilter == 0,
+                    onClick = { onSourceFilterChange(0) },
                     label = { Text(stringResource(R.string.filter_all)) }
+                )
+                FilterChip(
+                    selected = sourceFilter == 1,
+                    onClick = { onSourceFilterChange(1) },
+                    label = { Text(stringResource(R.string.filter_pool)) }
+                )
+                FilterChip(
+                    selected = sourceFilter == 2,
+                    onClick = { onSourceFilterChange(2) },
+                    label = { Text(stringResource(R.string.filter_personal)) }
                 )
                 SplitType.entries.forEach { type ->
                     FilterChip(
@@ -429,7 +455,7 @@ private fun GroupExpensesTab(
                     expense = expense,
                     currentUserId = currentUserId,
                     memberNames = memberNames,
-                    onDelete = { onDeleteExpense(expense) }
+                    onClick = { onOpenExpense(expense.id) }
                 )
             }
         }
@@ -441,8 +467,10 @@ private fun GroupBalancesTab(
     currency: String,
     simplifyEnabled: Boolean,
     onToggleSimplify: (Boolean) -> Unit,
-    transfers: List<DebtTransfer>,
-    balances: List<com.example.smartsplit.domain.model.BalanceEntry>,
+    directTransfers: List<DebtTransfer>,
+    directBalances: List<com.example.smartsplit.domain.model.BalanceEntry>,
+    poolTransfers: List<DebtTransfer>,
+    poolBalances: List<com.example.smartsplit.domain.model.BalanceEntry>,
     contributions: List<PoolContribution>,
     memberNames: Map<String, String>,
     onSettleClick: (DebtTransfer) -> Unit,
@@ -454,6 +482,17 @@ private fun GroupBalancesTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // ---- SECTION 1: OTHER PAYMENTS (DIRECT MEMBER-TO-MEMBER, SEPARATE FROM TRIP POOL) ----
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(stringResource(R.string.direct_section_title), style = MaterialTheme.typography.titleLarge)
+                Text(
+                    stringResource(R.string.direct_section_subtitle),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
         item {
             Surface(
                 shape = MaterialTheme.shapes.medium,
@@ -477,30 +516,8 @@ private fun GroupBalancesTab(
                 }
             }
         }
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(stringResource(R.string.suggested_transfers_title), style = MaterialTheme.typography.titleLarge)
-                Text(
-                    stringResource(R.string.transfer_count, transfers.size),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-        }
-        if (transfers.isEmpty()) {
+        if (directTransfers.isEmpty()) {
             item {
-                EmptyStateView(
-                    title = stringResource(R.string.empty_balances_title),
-                    body = stringResource(R.string.empty_balances_body),
-                    icon = Icons.Outlined.CheckCircle
-                )
-            }
-        } else {
-            items(transfers, key = { "${it.fromUserId}_${it.toUserId}_${it.amountMinor}_$simplifyEnabled" }) { transfer ->
                 Surface(
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surface,
@@ -508,68 +525,66 @@ private fun GroupBalancesTab(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(transfer.fromName, style = MaterialTheme.typography.titleMedium)
-                                Icon(
-                                    Icons.AutoMirrored.Outlined.ArrowForward,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 6.dp).size(16.dp)
-                                )
-                                Text(transfer.toName, style = MaterialTheme.typography.titleMedium)
-                            }
-                            Text(
-                                text = MoneyFormatter.format(transfer.amountMinor, transfer.currency),
-                                style = MoneyNumericStyle.copy(
-                                    fontSize = MaterialTheme.typography.titleLarge.fontSize,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        Button(onClick = { onSettleClick(transfer) }) {
-                            Text(stringResource(R.string.settle_up_cta))
-                        }
+                        Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = moneyColors.positive)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(stringResource(R.string.empty_direct_balances), style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
-        }
-        item {
-            Text(
-                stringResource(R.string.direct_balances_title),
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(top = 6.dp)
-            )
-        }
-        items(balances, key = { it.userId }) { entry ->
-            Surface(
-                shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    ParticipantAvatar(entry.displayName)
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text(entry.displayName, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    Text(
-                        text = MoneyFormatter.format(entry.netBalanceMinor, currency, showSign = true),
-                        style = MoneyNumericStyle.copy(fontSize = MaterialTheme.typography.titleMedium.fontSize),
-                        color = when {
-                            entry.netBalanceMinor > 0L -> moneyColors.positive
-                            entry.netBalanceMinor < 0L -> moneyColors.negative
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    )
-                }
+        } else {
+            items(directTransfers, key = { "direct_${it.fromUserId}_${it.toUserId}_${it.amountMinor}_$simplifyEnabled" }) { transfer ->
+                TransferCard(transfer = transfer, onSettleClick = { onSettleClick(transfer) })
             }
         }
+        if (directBalances.any { it.netBalanceMinor != 0L }) {
+            items(directBalances, key = { "db_${it.userId}" }) { entry ->
+                BalanceMemberRow(entry = entry, currency = currency)
+            }
+        }
+
+        // ---- SECTION 2: TRIP POOL ONLY (SEPARATE FROM OTHER PAYMENTS) ----
+        item {
+            Column(
+                modifier = Modifier.padding(top = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(stringResource(R.string.pool_section_title), style = MaterialTheme.typography.titleLarge)
+                Text(
+                    stringResource(R.string.pool_section_subtitle),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        if (poolTransfers.isEmpty() && poolBalances.isEmpty()) {
+            item {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = moneyColors.positive)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(stringResource(R.string.empty_balances_body), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        } else {
+            items(poolTransfers, key = { "pool_${it.fromUserId}_${it.toUserId}_${it.amountMinor}" }) { transfer ->
+                TransferCard(transfer = transfer, onSettleClick = { onSettleClick(transfer) })
+            }
+            items(poolBalances, key = { "pb_${it.userId}" }) { entry ->
+                BalanceMemberRow(entry = entry, currency = currency)
+            }
+        }
+
         if (contributions.isNotEmpty()) {
             item {
                 Text(
                     stringResource(R.string.trip_pool_contributions_title),
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.padding(top = 8.dp)
                 )
             }
@@ -609,6 +624,68 @@ private fun GroupBalancesTab(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun TransferCard(transfer: DebtTransfer, onSettleClick: () -> Unit) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(transfer.fromName, style = MaterialTheme.typography.titleMedium)
+                    Icon(
+                        Icons.AutoMirrored.Outlined.ArrowForward,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 6.dp).size(16.dp)
+                    )
+                    Text(transfer.toName, style = MaterialTheme.typography.titleMedium)
+                }
+                Text(
+                    text = MoneyFormatter.format(transfer.amountMinor, transfer.currency),
+                    style = MoneyNumericStyle.copy(
+                        fontSize = MaterialTheme.typography.titleLarge.fontSize,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Button(onClick = onSettleClick) {
+                Text(stringResource(R.string.settle_up_cta))
+            }
+        }
+    }
+}
+
+@Composable
+private fun BalanceMemberRow(entry: com.example.smartsplit.domain.model.BalanceEntry, currency: String) {
+    val moneyColors = LocalMoneyColors.current
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            ParticipantAvatar(entry.displayName)
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(entry.displayName, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            Text(
+                text = MoneyFormatter.format(entry.netBalanceMinor, currency, showSign = true),
+                style = MoneyNumericStyle.copy(fontSize = MaterialTheme.typography.titleMedium.fontSize),
+                color = when {
+                    entry.netBalanceMinor > 0L -> moneyColors.positive
+                    entry.netBalanceMinor < 0L -> moneyColors.negative
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
         }
     }
 }

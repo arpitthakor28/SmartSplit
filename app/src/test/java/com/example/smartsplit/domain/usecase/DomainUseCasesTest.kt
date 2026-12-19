@@ -246,6 +246,60 @@ class DomainUseCasesTest {
     }
 
     @Test
+    fun directVsTripPool_stayStrictlySeparated() {
+        val compute = ComputeBalancesUseCase()
+        val simplify = SimplifyDebtsUseCase()
+
+        val sixMembers = listOf(
+            GroupMember("g1", "u_payer", "Harsh"),
+            GroupMember("g1", "u_1", "F1"),
+            GroupMember("g1", "u_2", "F2"),
+            GroupMember("g1", "u_3", "F3"),
+            GroupMember("g1", "u_4", "F4"),
+            GroupMember("g1", "u_5", "F5")
+        )
+        val contributions = listOf(
+            PoolContribution("pc1", "g1", "u_payer", 100_000L, "INR")
+        )
+        val poolExpense = Expense(
+            id = "e_pool", groupId = "g1", title = "Tea", amountMinor = 60_000L,
+            dateMillis = 1L, createdBy = "u_payer",
+            payers = listOf(ExpensePayer("e_pool", TRIP_POOL_USER_ID, 60_000L)),
+            splits = listOf(ExpenseSplit("e_pool", "u_payer", 30_000L), ExpenseSplit("e_pool", "u_1", 30_000L))
+        )
+        // Harsh pays ₹500 personally for 5 OTHER friends (Harsh NOT in split)
+        val directExpense = Expense(
+            id = "e_direct", groupId = "g1", title = "Chicken", amountMinor = 50_000L,
+            dateMillis = 2L, createdBy = "u_payer",
+            payers = listOf(ExpensePayer("e_direct", "u_payer", 50_000L)),
+            splits = listOf(
+                ExpenseSplit("e_direct", "u_1", 10_000L),
+                ExpenseSplit("e_direct", "u_2", 10_000L),
+                ExpenseSplit("e_direct", "u_3", 10_000L),
+                ExpenseSplit("e_direct", "u_4", 10_000L),
+                ExpenseSplit("e_direct", "u_5", 10_000L)
+            )
+        )
+
+        val allExpenses = listOf(poolExpense, directExpense)
+        val poolSummary = compute.computePoolSummary(allExpenses, contributions)
+        assertEquals(60_000L, poolSummary.totalSpentFromPoolMinor)
+        assertEquals(40_000L, poolSummary.remainingMinor)
+
+        val directBalances = compute.computeDirectBalances(sixMembers, allExpenses, emptyList())
+        assertTrue(directBalances.none { it.userId == TRIP_POOL_USER_ID })
+        assertEquals(50_000L, directBalances.first { it.userId == "u_payer" }.netBalanceMinor)
+        assertEquals(-10_000L, directBalances.first { it.userId == "u_2" }.netBalanceMinor)
+
+        val directTransfers = simplify(directBalances)
+        assertEquals(5, directTransfers.size)
+        assertTrue(directTransfers.all { it.toUserId == "u_payer" && it.amountMinor == 10_000L })
+
+        val poolBalances = compute.computePoolBalances(sixMembers, allExpenses, emptyList(), contributions)
+        assertEquals(-40_000L, poolBalances.first { it.userId == TRIP_POOL_USER_ID }.netBalanceMinor)
+    }
+
+    @Test
     fun observeExpenses_withTurbine_emitsUpdatesReactively() = runTest {
         val stream = MutableStateFlow<List<Expense>>(emptyList())
         val repo = mockk<SmartSplitRepository>()

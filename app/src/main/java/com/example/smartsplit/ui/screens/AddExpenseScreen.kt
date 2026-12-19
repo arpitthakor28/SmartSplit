@@ -312,29 +312,35 @@ fun AddExpenseScreen(
                             )
                         }
 
-                        // Dedicated "Pay from Trip Pool" button
-                        FilterChip(
-                            selected = payFromPool,
-                            onClick = {
-                                payFromPool = !payFromPool
-                                if (payFromPool) multiPayer = false
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Outlined.AccountBalanceWallet,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            label = {
-                                Text(
-                                    stringResource(
-                                        R.string.trip_pool_use_button,
-                                        MoneyFormatter.format(poolSummary.remainingMinor, group.baseCurrency)
+                        // Dedicated "Pay from Trip Pool" button (no bracketed text)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            FilterChip(
+                                selected = payFromPool,
+                                onClick = {
+                                    payFromPool = !payFromPool
+                                    if (payFromPool) multiPayer = false
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Outlined.AccountBalanceWallet,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
                                     )
-                                )
-                            }
-                        )
+                                },
+                                label = { Text(stringResource(R.string.trip_pool_use_button)) }
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.trip_pool_available_hint,
+                                    MoneyFormatter.format(poolSummary.remainingMinor, group.baseCurrency)
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
 
                         if (payFromPool) {
                             if (effectiveTotalMinor > poolSummary.remainingMinor) {
@@ -366,7 +372,15 @@ fun AddExpenseScreen(
                                     }
                                 }
                             }
-                        } else if (!multiPayer) {
+                        } else {
+                            Text(
+                                text = stringResource(R.string.direct_payment_note),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        if (!payFromPool && !multiPayer) {
                             Row(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)

@@ -4,7 +4,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.getValue
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -18,18 +17,18 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val deepLinkInviteCode = intent?.data?.takeIf {
+            it.scheme == "smartsplit" && it.host == "join"
+        }?.lastPathSegment?.trim()?.takeIf { it.isNotEmpty() }
+
         setContent {
             val viewModel: SmartSplitViewModel = hiltViewModel()
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-            val darkTheme = uiState.darkThemeOverride ?: isSystemInDarkTheme()
-            SmartSplitTheme(
-                darkTheme = darkTheme,
-                dynamicColor = uiState.dynamicColorEnabled
-            ) {
+            SmartSplitTheme {
                 SmartSplitAppRoot(
                     state = uiState,
                     viewModel = viewModel,
-                    isDarkTheme = darkTheme
+                    initialInviteCode = deepLinkInviteCode
                 )
             }
         }

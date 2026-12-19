@@ -57,6 +57,9 @@ interface GroupDao {
     @Query("SELECT * FROM groups WHERE id = :groupId AND isDeleted = 0 LIMIT 1")
     fun observeGroup(groupId: String): Flow<GroupEntity?>
 
+    @Query("SELECT * FROM groups WHERE UPPER(inviteCode) = UPPER(:inviteCode) AND isDeleted = 0 LIMIT 1")
+    suspend fun findByInviteCode(inviteCode: String): GroupEntity?
+
     @Query("SELECT * FROM group_members WHERE groupId = :groupId AND isDeleted = 0 ORDER BY displayName ASC")
     fun observeMembers(groupId: String): Flow<List<GroupMemberEntity>>
 

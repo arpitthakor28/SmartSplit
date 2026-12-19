@@ -34,6 +34,7 @@ import com.example.smartsplit.R
 import com.example.smartsplit.ui.screens.AccountScreen
 import com.example.smartsplit.ui.screens.ActivityScreen
 import com.example.smartsplit.ui.screens.AddExpenseScreen
+import com.example.smartsplit.ui.screens.ExpenseDetailScreen
 import com.example.smartsplit.ui.screens.FriendsScreen
 import com.example.smartsplit.ui.screens.GroupDetailScreen
 import com.example.smartsplit.ui.screens.GroupsScreen
@@ -59,7 +60,7 @@ private val BOTTOM_TABS = listOf(
 fun SmartSplitAppRoot(
     state: AppUiState,
     viewModel: SmartSplitViewModel,
-    isDarkTheme: Boolean
+    initialInviteCode: String? = null
 ) {
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -117,13 +118,15 @@ fun SmartSplitAppRoot(
         NavHost(
             navController = navController,
             startDestination = BottomRoute.Groups.route,
-            modifier = Modifier.padding(bottom = if (showBottomBar) padding.calculateBottomPadding() else padding.calculateBottomPadding())
+            modifier = Modifier.padding(bottom = padding.calculateBottomPadding())
         ) {
             composable(BottomRoute.Groups.route) {
                 GroupsScreen(
                     state = state,
+                    initialInviteCode = initialInviteCode,
                     onOpenGroup = { groupId -> navController.navigate("group/$groupId") },
-                    onCreateGroup = viewModel::createGroup
+                    onCreateGroup = viewModel::createGroup,
+                    onJoinByCode = viewModel::joinGroupByInviteCode
                 )
             }
             composable(BottomRoute.Friends.route) {
@@ -143,10 +146,7 @@ fun SmartSplitAppRoot(
             composable(BottomRoute.Account.route) {
                 AccountScreen(
                     state = state,
-                    isDarkTheme = isDarkTheme,
                     onSaveProfile = viewModel::saveProfile,
-                    onToggleDarkTheme = { viewModel.toggleDarkTheme(isDarkTheme) },
-                    onToggleDynamicColor = viewModel::toggleDynamicColor,
                     onClearAllData = viewModel::clearAllLocalData
                 )
             }
@@ -161,8 +161,21 @@ fun SmartSplitAppRoot(
                     viewModel = viewModel,
                     onBack = { navController.popBackStack() },
                     onAddExpense = { id, fromPool -> navController.navigate("addExpense/$id?fromPool=$fromPool") },
+                    onOpenExpense = { expenseId -> navController.navigate("expense/$expenseId") },
                     onGroupDeleted = { navController.popBackStack() },
                     onMessage = viewModel::emitToast
+                )
+            }
+            composable(
+                route = "expense/{expenseId}",
+                arguments = listOf(navArgument("expenseId") { type = NavType.StringType })
+            ) { entry ->
+                val expenseId = entry.arguments?.getString("expenseId") ?: return@composable
+                ExpenseDetailScreen(
+                    expenseId = expenseId,
+                    state = state,
+                    viewModel = viewModel,
+                    onBack = { navController.popBackStack() }
                 )
             }
             composable(

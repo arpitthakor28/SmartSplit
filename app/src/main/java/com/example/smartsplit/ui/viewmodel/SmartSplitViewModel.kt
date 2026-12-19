@@ -65,8 +65,6 @@ data class AppUiState(
     val friends: List<Friend> = emptyList(),
     val activityLogs: List<ActivityLog> = emptyList(),
     val pendingSyncCount: Int = 0,
-    val darkThemeOverride: Boolean? = null,
-    val dynamicColorEnabled: Boolean = false,
     val simplifyDebts: Boolean = true,
     val isBusy: Boolean = false
 ) {
@@ -94,8 +92,6 @@ class SmartSplitViewModel @Inject constructor(
     private val settleUpUseCase: SettleUpUseCase
 ) : ViewModel() {
 
-    private val darkThemeOverride = MutableStateFlow<Boolean?>(null)
-    private val dynamicColorEnabled = MutableStateFlow(false)
     private val simplifyDebts = MutableStateFlow(true)
     private val isBusy = MutableStateFlow(false)
 
@@ -120,10 +116,8 @@ class SmartSplitViewModel @Inject constructor(
         ) { friends, logs, pending, contributions ->
             MetaSnapshot(friends, logs, pending, contributions)
         },
-        combine(darkThemeOverride, dynamicColorEnabled, simplifyDebts, isBusy) { dark, dyn, simp, busy ->
-            PrefsSnapshot(dark, dyn, simp, busy)
-        }
-    ) { ledger, meta, prefs ->
+        combine(simplifyDebts, isBusy) { simp, busy -> simp to busy }
+    ) { ledger, meta, (simp, busy) ->
         val me = ledger.user ?: User(id = LOCAL_SELF_ID, name = "You", defaultCurrency = "INR")
 
         val groupCards = ledger.groups.map { group ->
@@ -174,10 +168,8 @@ class SmartSplitViewModel @Inject constructor(
             friends = meta.friends,
             activityLogs = meta.logs,
             pendingSyncCount = meta.pending,
-            darkThemeOverride = prefs.dark,
-            dynamicColorEnabled = prefs.dyn,
-            simplifyDebts = prefs.simp,
-            isBusy = prefs.busy
+            simplifyDebts = simp,
+            isBusy = busy
         )
     }.stateIn(
         scope = viewModelScope,
@@ -198,13 +190,6 @@ class SmartSplitViewModel @Inject constructor(
         val logs: List<ActivityLog>,
         val pending: Int,
         val contributions: List<PoolContribution>
-    )
-
-    private data class PrefsSnapshot(
-        val dark: Boolean?,
-        val dyn: Boolean,
-        val simp: Boolean,
-        val busy: Boolean
     )
 
     fun groupSummary(groupId: String): GroupSummary {
@@ -251,12 +236,125 @@ class SmartSplitViewModel @Inject constructor(
         }
     }
 
-    fun toggleDarkTheme(currentlyDark: Boolean) {
-        darkThemeOverride.value = !currentlyDark
+    /**
+     * Strictly Direct / Other Payments balances (excludes Trip Pool contributions and pool-paid expenses).
+     */
+    fun groupDirectBalances(groupId: String): List<BalanceEntry> {
+        val s = uiState.value
+        return computeBalancesUseCase.computeDirectBalances(
+            members = s.membersFor(groupId),
+            expenses = s.expensesFor(groupId),
+            settlements = s.settlementsFor(groupId)
+        )
     }
 
-    fun toggleDynamicColor(enabled: Boolean) {
-        dynamicColorEnabled.value = enabled
+    /**
+     * Strictly Direct / Other Payments transfers ("who owes whom" for out-of-pocket payments).
+     */
+    fun groupDirectTransfers(groupId: String, simplified: Boolean, currency: String): List<DebtTransfer> {
+        val s = uiState.value
+        return if (simplified) {
+            simplifyDebtsUseCase(groupDirectBalances(groupId), currency)
+        } else {
+            val directExpenses = s.expensesFor(groupId).filter { !computeBalancesUseCase.isPoolExpense(it) }
+            simplifyDebtsUseCase.directPairwise(
+                s.membersFor(groupId),
+                directExpenses,
+                s.settlementsFor(groupId),
+                currency,
+                emptyList()
+            )
+        }
+    }
+
+    /**
+     * Strictly Trip Pool balances and refund/shortfall transfers (kept separate from Other Payments).
+     */
+    fun groupPoolBalances(groupId: String): List<BalanceEntry> {
+        val s = uiState.value
+        return computeBalancesUseCase.computePoolBalances(
+            members = s.membersFor(groupId),
+            expenses = s.expensesFor(groupId),
+            settlements = s.settlementsFor(groupId),
+            contributions = s.contributionsFor(groupId)
+        )
+    }
+
+    fun groupPoolTransfers(groupId: String, currency: String): List<DebtTransfer> {
+        return simplifyDebtsUseCase(groupPoolBalances(groupId), currency)
+    }
+
+    fun isPoolExpense(expense: Expense): Boolean = computeBalancesUseCase.isPoolExpense(expense)
+
+    fun observeComments(expenseId: String) = repository.observeComments(expenseId)
+
+    fun addComment(groupId: String, expenseId: String, body: String) {
+        val clean = body.trim()
+        if (clean.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val me = uiState.value.currentUser
+        viewModelScope.launch {
+            repository.addComment(
+                com.example.smartsplit.domain.model.Comment(
+                    id = "c_${UUID.randomUUID().toString().take(8)}",
+                    groupId = groupId,
+                    expenseId = expenseId,
+                    authorUserId = me.id,
+                    body = clean,
+                    createdAt = now,
+                    updatedAt = now,
+                    syncStatus = SyncStatus.PENDING_CREATE
+                )
+            )
+        }
+    }
+
+    fun joinGroupByInviteCode(rawCode: String) {
+        val code = rawCode.trim().uppercase()
+        if (code.isEmpty()) return
+        viewModelScope.launch {
+            val group = repository.findGroupByInviteCode(code)
+            if (group == null) {
+                _events.tryEmit(
+                    AppEvent.Toast("No group with code $code found on this device. Connect Firebase sync to join groups from another phone.")
+                )
+                return@launch
+            }
+            val me = uiState.value.currentUser
+            val alreadyMember = uiState.value.membersFor(group.id).any { it.userId == me.id && it.isActive && !it.isDeleted }
+            if (alreadyMember) {
+                _events.tryEmit(AppEvent.Toast("You are already in ${group.name}"))
+                _events.tryEmit(AppEvent.GroupCreated(group.id))
+            } else {
+                val now = System.currentTimeMillis()
+                repository.addGroupMember(
+                    GroupMember(
+                        groupId = group.id,
+                        userId = me.id,
+                        displayName = me.name,
+                        role = MemberRole.MEMBER,
+                        upiId = me.upiId,
+                        isActive = true,
+                        joinedAt = now,
+                        updatedAt = now,
+                        syncStatus = SyncStatus.PENDING_CREATE
+                    ),
+                    ActivityLog(
+                        id = UUID.randomUUID().toString(),
+                        groupId = group.id,
+                        entityId = me.id,
+                        actorUserId = me.id,
+                        action = ActivityAction.MEMBER_JOINED,
+                        summary = "${me.name} joined using invite code $code",
+                        timestampMillis = now,
+                        updatedAt = now,
+                        syncStatus = SyncStatus.PENDING_CREATE
+                    )
+                )
+                _events.tryEmit(AppEvent.Toast("Joined ${group.name}"))
+                _events.tryEmit(AppEvent.GroupCreated(group.id))
+            }
+        }
     }
 
     fun toggleSimplifyDebts(enabled: Boolean) {
